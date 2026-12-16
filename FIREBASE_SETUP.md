@@ -44,7 +44,7 @@ On Vercel, do **not** upload or store a service-account JSON key. Configure Verc
 - `SECRET_KEY` (generate a long random value)
 - `COOKIE_SECURE=1`
 
-In the Google Cloud OIDC provider, restrict the allowed Vercel audience to your team. Vercel provides a short-lived OIDC token on requests; the app exchanges it for temporary Google credentials. No long-lived service-account key is sent to Vercel.
+In the Google Cloud OIDC provider, set **Issuer URL** to `https://oidc.vercel.com/<TEAM_SLUG>` (the issuer claim in the Vercel token) and set **Allowed audiences** to `https://vercel.com/<TEAM_SLUG>` (the default Vercel token audience). Replace `<TEAM_SLUG>` with the slug in your Vercel team URL. Do not use `https://vercel.com` as the issuer for a team-scoped token. For example, if the token's `iss` is `https://oidc.vercel.com/example-team`, the provider's Issuer URL must match that exact value. Map `google.subject` to `assertion.sub`. Vercel provides a short-lived OIDC token on requests; the app exchanges it for temporary Google credentials. No long-lived service-account key is sent to Vercel.
 
 Install dependencies and run the app from PowerShell:
 

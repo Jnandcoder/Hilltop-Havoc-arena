@@ -19,7 +19,7 @@ from dotenv import load_dotenv
 from flask import Flask, flash, get_flashed_messages, redirect, render_template, request, send_from_directory, session, url_for
 from flask_socketio import SocketIO, emit
 from google.auth import identity_pool
-from google.auth.exceptions import DefaultCredentialsError
+from google.auth.exceptions import DefaultCredentialsError, OAuthError
 from requests.exceptions import RequestException
 
 
@@ -605,6 +605,12 @@ def authenticate():
         flash(str(error))
     except firebase_auth.ConfigurationNotFoundError:
         flash("Enable Email/Password under Firebase Console → Authentication → Sign-in method.")
+    except OAuthError:
+        app.logger.exception("Google Cloud rejected the Vercel OIDC token.")
+        flash(
+            "Google Cloud rejected the Vercel OIDC token. Check the Workload Identity "
+            "Provider issuer and allowed audience in FIREBASE_SETUP.md."
+        )
     except (FirebaseError, RequestException):
         app.logger.exception("Firebase request failed during authentication.")
         flash("Firebase is temporarily unavailable. Try again shortly.")

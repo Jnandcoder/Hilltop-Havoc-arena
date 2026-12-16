@@ -232,6 +232,20 @@ class OnlineArenaTests(unittest.TestCase):
         )
         self.assertEqual(credentials._credential_source["format"]["type"], "text")
 
+    def test_vercel_oidc_exchange_error_shows_provider_setup_guidance(self):
+        with patch.object(game, "get_firebase_app", side_effect=game.OAuthError("issuer mismatch")):
+            response = game.app.test_client().post(
+                "/auth",
+                data={
+                    "mode": "signup",
+                    "name": "Rival",
+                    "email": "rival@example.com",
+                    "password": "safe-test-pass",
+                },
+                follow_redirects=True,
+            )
+        self.assertIn(b"Check the Workload Identity Provider issuer and allowed audience", response.data)
+
     def test_vercel_oidc_request_token_is_written_to_private_temp_file(self):
         with tempfile.TemporaryDirectory() as directory:
             token_path = Path(directory) / "oidc-token"
