@@ -2,71 +2,264 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>Registration Form</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#111a2b">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="{{ url_for('static', filename='manifest.webmanifest') }}">
+  <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon.svg') }}">
+  <title>Hilltop Havoc - Online Arena</title>
   <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Trebuchet MS", Arial, sans-serif;
+      background: #111a2b;
+      color: #f7f5ef;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
     body {
-      font-family: Arial, sans-serif;
-      background: #f0f2f5;
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      height: 100vh;
+      min-height: 100vh;
       margin: 0;
+      background:
+        radial-gradient(ellipse at 50% -20%, rgba(84, 121, 177, .4), transparent 55%),
+        #111a2b;
     }
-    .container {
-      background: white;
-      padding: 40px;
-      border-radius: 10px;
-      box-shadow: 0 4px 15px rgba(0,0,0,0.1);
-      width: 400px;
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    .page { width: min(1120px, calc(100% - 32px)); margin: 0 auto; padding: 32px 0; }
+    .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+    .brand-icon { font-size: 34px; }
+    .brand h1 { margin: 0; font-size: clamp(24px, 4vw, 36px); letter-spacing: -.04em; }
+    .brand p { margin: 4px 0 0; color: #9eacc2; font-size: 14px; }
+    .panel {
+      border: 1px solid #293751;
+      border-radius: 20px;
+      background: rgba(25, 37, 58, .94);
+      box-shadow: 0 22px 70px rgba(0, 0, 0, .26);
     }
-    h1 { text-align: center; color: #333; }
-    label { display: block; margin-bottom: 5px; font-weight: bold; color: #555; }
-    input, select {
-      width: 100%;
+    .auth-panel { width: min(460px, 100%); margin: 7vh auto; padding: 32px; }
+    .auth-panel h2 { margin: 0 0 8px; font-size: 25px; }
+    .muted { color: #9eacc2; line-height: 1.55; }
+    .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 24px 0; padding: 5px; background: #111a2b; border-radius: 12px; }
+    .tab {
       padding: 10px;
-      margin-bottom: 20px;
-      border: 1px solid #ddd;
-      border-radius: 6px;
-      font-size: 14px;
-      box-sizing: border-box;
+      border: 0;
+      border-radius: 9px;
+      color: #9eacc2;
+      background: transparent;
+      font-weight: 700;
     }
-    button {
+    .tab.active { color: #fff; background: #2b3b58; }
+    .field { display: block; margin: 16px 0; color: #d7deeb; font-size: 14px; font-weight: 700; }
+    .field input {
+      display: block;
       width: 100%;
-      padding: 12px;
-      background: #4f46e5;
-      color: white;
-      border: none;
-      border-radius: 6px;
-      font-size: 16px;
-      cursor: pointer;
+      margin-top: 8px;
+      padding: 13px 14px;
+      border: 1px solid #35445e;
+      border-radius: 10px;
+      outline: none;
+      color: #fff;
+      background: #121b2c;
     }
-    button:hover { background: #4338ca; }
+    .field input:focus { border-color: #9d7cff; box-shadow: 0 0 0 3px rgba(157, 124, 255, .18); }
+    .primary, .secondary {
+      border: 0;
+      border-radius: 10px;
+      color: #171126;
+      background: #b49aff;
+      padding: 13px 18px;
+      font-weight: 800;
+      transition: transform .12s, filter .12s;
+    }
+    .primary:hover, .secondary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .primary { width: 100%; margin-top: 8px; }
+    .secondary { color: #f7f5ef; background: #35445e; }
+    .notice { margin: 16px 0; padding: 12px 14px; border: 1px solid #755347; border-radius: 10px; color: #ffd1b8; background: #392b31; }
+    .lobby { padding: 20px 24px; display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 16px; }
+    .lobby h2 { margin: 0 0 5px; font-size: 18px; }
+    .lobby p { margin: 0; }
+    .account { display: flex; align-items: center; gap: 14px; }
+    .account strong { color: #b49aff; }
+    .logout { border: 1px solid #42516a; border-radius: 9px; color: #d7deeb; background: transparent; padding: 9px 12px; }
+    .game-panel { padding: 18px; }
+    .game-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0 4px 14px; }
+    .game-heading h2 { margin: 0; font-size: 19px; }
+    .connection { display: flex; align-items: center; gap: 8px; color: #a7b3c8; font-size: 13px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #d2a23a; }
+    .dot.online { background: #57d69a; box-shadow: 0 0 12px #57d69a; }
+    .arena-wrap { position: relative; overflow: hidden; border: 1px solid #34435d; border-radius: 14px; background: #b8e4ed; }
+    #arena { display: block; width: 100%; height: auto; aspect-ratio: 1000 / 540; }
+    .arena-message {
+      position: absolute;
+      top: 14px;
+      left: 50%;
+      width: max-content;
+      max-width: calc(100% - 24px);
+      transform: translateX(-50%);
+      border: 1px solid rgba(255,255,255,.4);
+      border-radius: 999px;
+      padding: 9px 16px;
+      color: #21314b;
+      background: rgba(255,255,255,.88);
+      text-align: center;
+      font-size: 14px;
+      font-weight: 800;
+      box-shadow: 0 4px 18px rgba(30, 55, 74, .15);
+    }
+    .players { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+    .player-card { min-width: 0; padding: 12px; border: 1px solid #2e3c56; border-radius: 12px; background: #141f32; }
+    .player-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 800; }
+    .health-track { height: 8px; margin-top: 9px; overflow: hidden; border-radius: 99px; background: #354157; }
+    .health-bar { height: 100%; border-radius: inherit; background: #59d6a0; transition: width .15s; }
+    .player-card.out { opacity: .48; }
+    .help { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; color: #aab6cb; font-size: 13px; }
+    .key { display: inline-block; padding: 3px 7px; border: 1px solid #43516a; border-radius: 5px; color: #f0eef8; background: #202c41; font-size: 12px; font-weight: 800; }
+    .ammo { display: flex; flex-wrap: wrap; gap: 8px; }
+    .ammo button { padding: 8px 11px; border: 1px solid #3c4a63; border-radius: 8px; color: #c8d1df; background: #19253a; font-size: 12px; }
+    .ammo button.selected { border-color: #b49aff; color: #fff; background: #443760; }
+    .rematch { display: none; margin: 14px 0 0; text-align: center; }
+    .rematch.visible { display: block; }
+    .footer { margin-top: 18px; color: #7f8da4; font-size: 12px; text-align: center; }
+    @media (max-width: 640px) {
+      .page { width: min(100% - 20px, 1120px); padding: 20px 0; }
+      .auth-panel { padding: 24px 20px; }
+      .lobby { align-items: flex-start; flex-direction: column; padding: 18px; }
+      .account { width: 100%; justify-content: space-between; }
+      .game-panel { padding: 10px; }
+      .game-heading { align-items: flex-start; flex-direction: column; }
+      .players { gap: 6px; }
+      .player-card { padding: 9px; }
+      .help { font-size: 12px; }
+    }
   </style>
 </head>
 <body>
-  <div class="container">
-    <h1>Sign Up Here</h1>
-    <form action="/submit" method="POST">
+  <main class="page">
+    <header class="brand">
+      <div class="brand-icon" aria-hidden="true">⛰️</div>
+      <div>
+        <h1>Hilltop Havoc</h1>
+        <p>A bumpy little battle for three</p>
+      </div>
+    </header>
 
-      <label>Full Name</label>
-      <input type="text" name="name" placeholder="Enter your name" required>
+    {% if not user %}
+    <section class="panel auth-panel">
+      <h2 id="auth-title">Welcome back</h2>
+      <p class="muted" id="auth-description">Sign in to join the online arena. Create an account if this is your first match.</p>
+      {% if not firebase_configured %}
+        <div class="notice" role="status">Firebase is not configured yet. Follow FIREBASE_SETUP.md, then restart the app.</div>
+      {% endif %}
+      {% for message in messages %}
+        <div class="notice" role="alert">{{ message }}</div>
+      {% endfor %}
+      <div class="tabs" role="tablist" aria-label="Account options">
+        <button class="tab active" id="login-tab" type="button" role="tab" aria-selected="true">Sign in</button>
+        <button class="tab" id="signup-tab" type="button" role="tab" aria-selected="false">Create account</button>
+      </div>
+      <form action="{{ url_for('authenticate') }}" method="post">
+        <input type="hidden" name="mode" id="auth-mode" value="login">
+        <label class="field" id="name-field" hidden>
+          Player name
+          <input type="text" name="name" id="player-name" placeholder="How should rivals know you?" minlength="2" maxlength="20" autocomplete="nickname">
+        </label>
+        <label class="field">
+          Email
+          <input type="email" name="email" placeholder="you@example.com" maxlength="254" autocomplete="email" required>
+        </label>
+        <label class="field">
+          Password
+          <input type="password" name="password" placeholder="At least 8 characters" minlength="8" maxlength="256" autocomplete="current-password" required>
+        </label>
+        <button class="primary" type="submit" id="auth-submit">Sign in and enter</button>
+      </form>
+    </section>
+    {% else %}
+    <section class="panel lobby">
+      <div>
+        <h2>Three players. One hill. Lots of flying stuff.</h2>
+        <p class="muted">Share this site’s address with two friends. The match starts when all three are in.</p>
+      </div>
+      <div class="account">
+        <span>Playing as <strong>{{ user["name"] }}</strong></span>
+        <form action="{{ url_for('logout') }}" method="post">
+          <button class="logout" type="submit">Sign out</button>
+        </form>
+      </div>
+    </section>
+    <section class="panel game-panel">
+      <div class="game-heading">
+        <h2>THE HILLTOP ARENA</h2>
+        <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Connecting to arena…</span></div>
+      </div>
+      <div class="arena-wrap">
+        <canvas id="arena" width="1000" height="540" aria-label="Three-player cartoon projectile arena"></canvas>
+        <div class="arena-message" id="arena-message">Joining the arena…</div>
+      </div>
+      <div class="players" id="players"></div>
+      <div class="help">
+        <div>
+          Move <span class="key">A</span> <span class="key">D</span> · Jump <span class="key">Space</span> · Throw <span class="key">J</span> · Change ammo <span class="key">1</span> <span class="key">2</span> <span class="key">3</span>
+        </div>
+        <div class="ammo" aria-label="Choose ammunition">
+          <button type="button" data-ammo="snowball" class="selected">1 · Snowball</button>
+          <button type="button" data-ammo="bomb">2 · Bomb</button>
+          <button type="button" data-ammo="rocket">3 · Rocket</button>
+        </div>
+      </div>
+      <div class="rematch" id="rematch-panel">
+        <button class="secondary" id="rematch-button" type="button">Ready for a rematch</button>
+        <p class="muted" id="rematch-status"></p>
+      </div>
+    </section>
+    <p class="footer">Three players can join at a time. Sign-in is handled by Firebase Authentication.</p>
+    <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='game.js') }}"></script>
+    {% endif %}
+  </main>
+  {% if not user %}
+  <script>
+    const loginTab = document.getElementById("login-tab");
+    const signupTab = document.getElementById("signup-tab");
+    const mode = document.getElementById("auth-mode");
+    const nameField = document.getElementById("name-field");
+    const playerName = document.getElementById("player-name");
+    const title = document.getElementById("auth-title");
+    const description = document.getElementById("auth-description");
+    const submit = document.getElementById("auth-submit");
+    const password = document.querySelector('input[name="password"]');
 
-      <label>Email</label>
-      <input type="email" name="email" placeholder="Enter your email" required>
+    function setMode(signup) {
+      mode.value = signup ? "signup" : "login";
+      nameField.hidden = !signup;
+      playerName.required = signup;
+      password.minLength = signup ? 8 : 1;
+      password.autocomplete = signup ? "new-password" : "current-password";
+      loginTab.classList.toggle("active", !signup);
+      signupTab.classList.toggle("active", signup);
+      loginTab.setAttribute("aria-selected", String(!signup));
+      signupTab.setAttribute("aria-selected", String(signup));
+      title.textContent = signup ? "Create your player account" : "Welcome back";
+      description.textContent = signup
+        ? "Pick a player name, then invite two friends into the arena."
+        : "Sign in to join the online arena. Create an account if this is your first match.";
+      submit.textContent = signup ? "Create account and enter" : "Sign in and enter";
+    }
 
-      <label>Password</label>
-      <input type="password" name="password" placeholder="Create a password" required>
-
-      <label>Gender</label>
-      <select name="gender">
-        <option>Male</option>
-        <option>Female</option>
-        <option>Other</option>
-      </select>
-
-      <button type="submit">Submit</button>
-    </form>
-  </div>
+    loginTab.addEventListener("click", () => setMode(false));
+    signupTab.addEventListener("click", () => setMode(true));
+  </script>
+  {% endif %}
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/service-worker.js")
+          .catch((error) => console.warn("Hilltop Havoc offline shell could not be installed.", error));
+      });
+    }
+  </script>
 </body>
 </html>

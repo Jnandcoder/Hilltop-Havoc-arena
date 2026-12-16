@@ -1,0 +1,22 @@
+{
+  "id": "/",
+  "name": "Hilltop Havoc - Online Arena",
+  "short_name": "Hilltop Havoc",
+  "description": "A bumpy little three-player projectile battle.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "landscape",
+  "background_color": "#111a2b",
+  "theme_color": "#111a2b",
+  "categories": ["games"],
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
