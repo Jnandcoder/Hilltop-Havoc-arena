@@ -253,8 +253,9 @@ def make_authenticated_response(id_token, name):
 WIDTH = 1000
 FLOOR_Y = 458
 TICK_SECONDS = 1 / 20
+MIN_PLAYERS = 2
 PLATFORMS = ((265, 405, 365), (430, 570, 315), (595, 735, 365))
-PLAYER_COLORS = ("#ff6b4a", "#ffd166", "#5de2c2")
+PLAYER_COLORS = ("#ff6b4a", "#ffd166", "#5de2a0")
 
 match_lock = threading.RLock()
 INITIAL_MATCH = {
@@ -477,7 +478,7 @@ def update_game():
         explosion["life"] -= TICK_SECONDS
     match["explosions"] = [item for item in match["explosions"] if item["life"] > 0]
 
-    if len(match["players"]) == 3 and sum(player["alive"] for player in match["players"].values()) <= 1:
+    if len(match["players"]) >= MIN_PLAYERS and sum(player["alive"] for player in match["players"].values()) <= 1:
         finish_match()
 
 
@@ -642,7 +643,11 @@ def on_connect(auth=None):
     connection_id = secrets.token_urlsafe(16)
 
     def add_player():
-        if user["id"] in match["players"] or len(match["players"]) >= 3:
+        if (
+            user["id"] in match["players"]
+            or len(match["players"]) >= 3
+            or match["status"] != "waiting"
+        ):
             return False
 
         occupied_slots = {player["slot"] for player in match["players"].values()}
@@ -679,6 +684,28 @@ def on_connect(auth=None):
     emit("joined", {"player_id": user["id"]})
     socketio.emit("game_state", public_state(state))
     return True
+
+
+@socketio.on("start_match")
+def on_start_match():
+    connection = socket_players.get(request.sid)
+    if connection is None:
+        return
+
+    def start_when_ready():
+        player = match["players"].get(connection["user_id"])
+        if (
+            player is None
+            or player.get("connection_id") != connection["connection_id"]
+            or match["status"] != "waiting"
+            or len(match["players"]) < MIN_PLAYERS
+        ):
+            return False
+        start_match()
+        return True
+
+    state = mutate_match_state(start_when_ready)
+    socketio.emit("game_state", public_state(state))
 
 
 @socketio.on("request_state")
@@ -795,7 +822,7 @@ def on_rematch():
         ):
             return False
         player["rematch"] = True
-        if len(match["players"]) == 3 and all(item["rematch"] for item in match["players"].values()):
+        if len(match["players"]) >= MIN_PLAYERS and all(item["rematch"] for item in match["players"].values()):
             start_match()
         return True
 

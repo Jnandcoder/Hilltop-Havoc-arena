@@ -1,4 +1,4 @@
-const CACHE_NAME = "hilltop-havoc-v1";
+const CACHE_NAME = "hilltop-havoc-v2";
 const APP_SHELL = [
   "/offline.html",
   "/static/manifest.webmanifest",
@@ -30,14 +30,31 @@ self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET" || new URL(request.url).origin !== self.location.origin) return;
 
-  if (request.mode === "navigate") {
+  const url = new URL(request.url);
+  const isNetworkFirst =
+    request.mode === "navigate" ||
+    ["document", "script", "style"].includes(request.destination) ||
+    /\.(html|js|css)$/i.test(url.pathname);
+
+  if (isNetworkFirst) {
+    const networkResponse = fetch(request);
+    event.waitUntil(
+      networkResponse.then((response) => {
+        if (!response.ok) return;
+        return caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone()));
+      }, () => undefined)
+    );
     event.respondWith(
-      fetch(request).catch(() => caches.match("/offline.html"))
+      networkResponse.catch((error) => caches.match(request).then((cached) => {
+        if (cached) return cached;
+        if (request.mode === "navigate") return caches.match("/offline.html");
+        throw error;
+      }))
     );
     return;
   }
 
-  if (APP_SHELL.includes(new URL(request.url).pathname)) {
+  if (APP_SHELL.includes(url.pathname)) {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached;

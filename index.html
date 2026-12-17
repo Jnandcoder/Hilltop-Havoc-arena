@@ -87,6 +87,9 @@
     .game-panel { padding: 18px; }
     .game-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0 4px 14px; }
     .game-heading h2 { margin: 0; font-size: 19px; }
+    .arena-tools { display: flex; align-items: center; gap: 14px; }
+    .arena-tools .secondary { padding: 9px 12px; font-size: 13px; }
+    .arena-tools .secondary[hidden] { display: none; }
     .connection { display: flex; align-items: center; gap: 8px; color: #a7b3c8; font-size: 13px; }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: #d2a23a; }
     .dot.online { background: #57d69a; box-shadow: 0 0 12px #57d69a; }
@@ -122,6 +125,7 @@
     .ammo button.selected { border-color: #b49aff; color: #fff; background: #443760; }
     .rematch { display: none; margin: 14px 0 0; text-align: center; }
     .rematch.visible { display: block; }
+    .rematch .secondary { padding: 14px 28px; color: #fff; background: #7653bd; font-size: 16px; }
     .footer { margin-top: 18px; color: #7f8da4; font-size: 12px; text-align: center; }
     @media (max-width: 640px) {
       .page { width: min(100% - 20px, 1120px); padding: 20px 0; }
@@ -130,6 +134,7 @@
       .account { width: 100%; justify-content: space-between; }
       .game-panel { padding: 10px; }
       .game-heading { align-items: flex-start; flex-direction: column; }
+      .arena-tools { width: 100%; justify-content: space-between; flex-wrap: wrap; }
       .players { gap: 6px; }
       .player-card { padding: 9px; }
       .help { font-size: 12px; }
@@ -142,7 +147,7 @@
       <div class="brand-icon" aria-hidden="true">⛰️</div>
       <div>
         <h1>Hilltop Havoc</h1>
-        <p>A bumpy little battle for three</p>
+        <p>A bumpy little battle on the hill</p>
       </div>
     </header>
 
@@ -181,7 +186,7 @@
     <section class="panel lobby">
       <div>
         <h2>Three players. One hill. Lots of flying stuff.</h2>
-        <p class="muted">Share this site’s address with two friends. The match starts when all three are in.</p>
+        <p class="muted">Start an online match with two players, or invite a third before the round begins.</p>
       </div>
       <div class="account">
         <span>Playing as <strong>{{ user["name"] }}</strong></span>
@@ -193,10 +198,14 @@
     <section class="panel game-panel">
       <div class="game-heading">
         <h2>THE HILLTOP ARENA</h2>
-        <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Connecting to arena…</span></div>
+        <div class="arena-tools">
+          <button class="secondary" id="start-match-button" type="button" hidden>Start Match Now</button>
+          <button class="secondary" id="bot-match-button" type="button">Practice vs Bots</button>
+          <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Connecting to arena…</span></div>
+        </div>
       </div>
       <div class="arena-wrap">
-        <canvas id="arena" width="1000" height="540" aria-label="Three-player cartoon projectile arena"></canvas>
+        <canvas id="arena" width="1000" height="540" aria-label="Online or bot cartoon projectile arena"></canvas>
         <div class="arena-message" id="arena-message">Joining the arena…</div>
       </div>
       <div class="players" id="players"></div>
@@ -215,7 +224,7 @@
         <p class="muted" id="rematch-status"></p>
       </div>
     </section>
-    <p class="footer">Three players can join at a time. Sign-in is handled by Firebase Authentication.</p>
+    <p class="footer">Online matches support two or three players. Sign-in is handled by Firebase Authentication.</p>
     <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
     <script src="{{ url_for('static', filename='game.js') }}"></script>
     {% endif %}

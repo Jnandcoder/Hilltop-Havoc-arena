@@ -266,7 +266,7 @@ class OnlineArenaTests(unittest.TestCase):
             self.firebase_data["/arena/leader"]["expiresAt"] = 0
             self.assertTrue(game.renew_leader_lease())
 
-    def test_three_accounts_join_one_match_and_fourth_is_rejected(self):
+    def test_two_accounts_can_start_match_and_late_join_is_rejected(self):
         landing = game.app.test_client().get("/")
         self.assertEqual(landing.status_code, 200)
         self.assertIn(b"Sign in", landing.data)
@@ -285,7 +285,7 @@ class OnlineArenaTests(unittest.TestCase):
         )
         self.assertEqual(good_login.status_code, 302)
 
-        for browser in browsers:
+        for browser in browsers[:2]:
             self.clients.append(game.socketio.test_client(game.app, flask_test_client=browser))
 
         self.assertTrue(all(client.is_connected() for client in self.clients))
@@ -295,13 +295,16 @@ class OnlineArenaTests(unittest.TestCase):
             for event in self.clients[-1].get_received()
             if event["name"] == "game_state"
         )
-        self.assertEqual(initial_state["status"], "playing")
-        self.assertEqual(len(initial_state["players"]), 3)
+        self.assertEqual(initial_state["status"], "waiting")
+        self.assertEqual(len(initial_state["players"]), 2)
         with game.match_lock:
-            self.assertEqual(game.match["status"], "playing")
-            self.assertEqual(len(game.match["players"]), 3)
+            self.assertEqual(game.match["status"], "waiting")
+            self.assertEqual(len(game.match["players"]), 2)
             self.assertEqual(len(game.match["projectiles"]), 0)
 
+        self.clients[-1].emit("start_match")
+        with game.match_lock:
+            self.assertEqual(game.match["status"], "playing")
         self.clients[0].emit("attack", {"kind": "bomb"})
         self.assertEqual(
         self.firebase_data["/arena/current"]["projectiles"][0]["kind"],
@@ -311,9 +314,8 @@ class OnlineArenaTests(unittest.TestCase):
             self.assertEqual(len(game.match["projectiles"]), 1)
             self.assertEqual(game.match["projectiles"][0]["kind"], "bomb")
 
-        fourth_browser = self.create_account(4)
-        fourth_client = game.socketio.test_client(game.app, flask_test_client=fourth_browser)
-        self.assertFalse(fourth_client.is_connected())
+        late_client = game.socketio.test_client(game.app, flask_test_client=browsers[2])
+        self.assertFalse(late_client.is_connected())
 
     def test_player_profile_and_live_state_use_realtime_database_paths(self):
         profile_ref = Mock()

@@ -10,11 +10,28 @@
   const rematchPanel = document.getElementById("rematch-panel");
   const rematchButton = document.getElementById("rematch-button");
   const rematchStatus = document.getElementById("rematch-status");
+  const botMatchButton = document.getElementById("bot-match-button");
+  const startMatchButton = document.getElementById("start-match-button");
   const heldKeys = new Set();
   let state = { status: "waiting", players: [], projectiles: [], explosions: [] };
+  let onlineState = state;
   let playerId = null;
+  let mode = "online";
+  let localHuman = null;
+  let localTime = 0;
+  let localAccumulator = 0;
+  let lastFrameTime = performance.now();
   let selectedAmmo = "snowball";
   let connected = false;
+
+  const LOCAL_TICK_SECONDS = 1 / 20;
+  const LOCAL_FLOOR_Y = 458;
+  const LOCAL_PLATFORMS = [[265, 405, 365], [430, 570, 315], [595, 735, 365]];
+  const LOCAL_AMMUNITION = {
+    snowball: { speed: 10, damage: 18, radius: 9, life: 2.5, cooldown: 0.6 },
+    bomb: { speed: 6, damage: 38, radius: 85, life: 1.25, cooldown: 1 },
+    rocket: { speed: 13, damage: 28, radius: 7, life: 1.5, cooldown: 0.85 },
+  };
 
   const socket = io({ transports: ["websocket"] });
 
@@ -32,21 +49,28 @@
   socket.on("disconnect", () => {
     connected = false;
     connectionDot.classList.remove("online");
-    connectionText.textContent = "Connection lost — reconnecting…";
-    message.textContent = "Reconnecting to the arena…";
+    if (mode === "bots") {
+      connectionText.textContent = "Local practice";
+    } else {
+      connectionText.textContent = "Connection lost — reconnecting…";
+      message.textContent = "Reconnecting to the arena…";
+    }
   });
 
   socket.on("connect_error", () => {
     connected = false;
     connectionDot.classList.remove("online");
     connectionText.textContent = "Could not join";
-    message.textContent = "Arena full or connection unavailable. Reload to try again.";
+    if (mode === "online") message.textContent = "Arena full or connection unavailable. Try again shortly.";
   });
 
   socket.on("game_state", (nextState) => {
-    state = nextState;
-    renderPlayers();
-    updateMessage();
+    onlineState = nextState;
+    if (mode === "online") {
+      state = nextState;
+      renderPlayers();
+      updateMessage();
+    }
   });
 
   socket.on("notice", (data) => {
@@ -59,11 +83,19 @@
 
   function updateMessage() {
     const mine = state.players.find((player) => player.id === playerId);
-    if (state.status === "waiting") {
+    if (mode === "bots") {
+      if (state.status === "finished") {
+        message.textContent = localHuman && !localHuman.alive
+          ? "You’re out! Start another bot match whenever you’re ready."
+          : `${state.winner || "You"} wins the hill!`;
+      } else {
+        message.textContent = "Practice match · Bots can target each other too.";
+      }
+    } else if (state.status === "waiting") {
       const count = state.players.length;
-      message.textContent = count >= 3
-        ? "The hill is ready — starting!"
-        : `${count}/3 players joined · waiting for ${3 - count} more`;
+      message.textContent = count >= 2
+        ? `${count} players joined · start now or wait for a third.`
+        : `${count}/2 players joined · waiting for ${2 - count} more`;
     } else if (state.status === "playing") {
       message.textContent = mine && !mine.alive
         ? "You’re out! Watch the rest of the round."
@@ -74,14 +106,23 @@
         : `${state.winner || "A rival"} wins the hill!`;
     }
 
-    const canRematch = state.status === "finished" && state.players.length === 3;
+    const canRematch = mode === "bots"
+      ? state.status === "finished"
+      : state.status === "finished" && state.players.length >= 2;
+    startMatchButton.hidden = mode !== "online" || state.status !== "waiting" || state.players.length < 2;
     rematchPanel.classList.toggle("visible", canRematch);
     if (canRematch) {
-      const readyCount = state.players.filter((player) => player.rematch).length;
-      const isReady = mine && mine.rematch;
-      rematchButton.disabled = Boolean(isReady);
-      rematchButton.textContent = isReady ? "You’re ready ✓" : "Ready for a rematch";
-      rematchStatus.textContent = `${readyCount}/3 players ready`;
+      if (mode === "bots") {
+        rematchButton.disabled = false;
+        rematchButton.textContent = "Play Again";
+        rematchStatus.textContent = "Restart instantly with fresh bots.";
+      } else {
+        const readyCount = state.players.filter((player) => player.rematch).length;
+        const isReady = mine && mine.rematch;
+        rematchButton.disabled = Boolean(isReady);
+        rematchButton.textContent = isReady ? "You’re ready ✓" : "Ready for a rematch";
+        rematchStatus.textContent = `${readyCount}/${state.players.length} players ready`;
+      }
     } else {
       rematchButton.disabled = false;
       rematchStatus.textContent = "";
@@ -109,12 +150,17 @@
   }
 
   function sendInput() {
-    if (!connected) return;
-    socket.emit("player_input", {
+    const input = {
       left: heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
       right: heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
       jump: heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
-    });
+    };
+    if (mode === "bots") {
+      if (localHuman) localHuman.input = input;
+      return;
+    }
+    if (!connected) return;
+    socket.emit("player_input", input);
   }
 
   function setAmmo(kind) {
@@ -135,8 +181,12 @@
     if (key === "Digit1") setAmmo("snowball");
     if (key === "Digit2") setAmmo("bomb");
     if (key === "Digit3") setAmmo("rocket");
-    if ((key === "KeyJ" || key === "Enter") && connected) {
-      socket.emit("attack", { kind: selectedAmmo });
+    if (key === "KeyJ" || key === "Enter") {
+      if (mode === "bots") {
+        if (localHuman) fireLocalProjectile(localHuman, selectedAmmo);
+      } else if (connected) {
+        socket.emit("attack", { kind: selectedAmmo });
+      }
     }
   }
 
@@ -154,9 +204,256 @@
   document.querySelectorAll("[data-ammo]").forEach((button) => {
     button.addEventListener("click", () => setAmmo(button.dataset.ammo));
   });
-  rematchButton.addEventListener("click", () => {
-    if (connected) socket.emit("rematch");
+  botMatchButton.addEventListener("click", () => {
+    if (mode === "bots") {
+      mode = "online";
+      localHuman = null;
+      state = { status: "waiting", players: [], projectiles: [], explosions: [] };
+      onlineState = state;
+      botMatchButton.textContent = "Practice vs Bots";
+      socket.connect();
+      renderPlayers();
+      updateMessage();
+      return;
+    }
+    startLocalBotMatch();
   });
+  startMatchButton.addEventListener("click", () => {
+    if (connected && mode === "online") socket.emit("start_match");
+  });
+  rematchButton.addEventListener("click", () => {
+    if (mode === "bots") {
+      startLocalBotMatch();
+    } else if (connected) {
+      socket.emit("rematch");
+    }
+  });
+
+  function makeLocalPlayer(id, name, slot, x, isBot) {
+    return {
+      id,
+      name,
+      slot,
+      x,
+      y: LOCAL_FLOOR_Y,
+      vx: 0,
+      vy: 0,
+      facing: slot === 0 ? 1 : -1,
+      health: 100,
+      alive: true,
+      on_ground: true,
+      input: { left: false, right: false, jump: false },
+      cooldownUntil: 0,
+      isBot,
+      nextThinkAt: 1.1 + Math.random() * 0.6,
+      nextFireAt: 2 + Math.random() * 0.8,
+      targetId: null,
+    };
+  }
+
+  function startLocalBotMatch() {
+    mode = "bots";
+    socket.disconnect();
+    connectionDot.classList.remove("online");
+    connectionText.textContent = "Local practice";
+    localTime = 0;
+    localAccumulator = 0;
+    heldKeys.clear();
+    localHuman = makeLocalPlayer("local-human", "You", 0, 160, false);
+    state = {
+      status: "playing",
+      winner: null,
+      players: [
+        localHuman,
+        makeLocalPlayer("bot-1", "Bot 1", 1, 500, true),
+        makeLocalPlayer("bot-2", "Bot 2", 2, 840, true),
+      ],
+      projectiles: [],
+      explosions: [],
+    };
+    botMatchButton.textContent = "Return to Online Arena";
+    renderPlayers();
+    updateMessage();
+  }
+
+  function nearestOpponent(player) {
+    return state.players
+      .filter((other) => other.alive && other.id !== player.id)
+      .sort((first, second) => {
+        const firstDistance = Math.hypot(first.x - player.x, first.y - player.y);
+        const secondDistance = Math.hypot(second.x - player.x, second.y - player.y);
+        return firstDistance - secondDistance;
+      })[0];
+  }
+
+  function updateBot(bot) {
+    if (localTime < bot.nextThinkAt) return;
+    bot.nextThinkAt = localTime + 0.55 + Math.random() * 0.4;
+    const target = nearestOpponent(bot);
+    if (!target) {
+      bot.input = { left: false, right: false, jump: false };
+      return;
+    }
+
+    bot.targetId = target.id;
+    const horizontalDistance = target.x - bot.x;
+    bot.input.left = horizontalDistance < -105;
+    bot.input.right = horizontalDistance > 105;
+    bot.input.jump = target.y < bot.y - 42 && bot.on_ground && Math.random() < 0.45;
+
+    if (localTime >= bot.nextFireAt) {
+      const currentTarget = state.players.find((player) => player.id === bot.targetId && player.alive);
+      if (currentTarget) {
+        const kind = Math.random() < 0.8 ? "snowball" : "rocket";
+        fireLocalProjectile(bot, kind, currentTarget, (Math.random() - 0.5) * 0.24);
+      }
+      bot.nextFireAt = localTime + 2.7 + Math.random() * 1.1;
+    }
+  }
+
+  function fireLocalProjectile(player, kind, target, aimVariance = 0) {
+    const spec = LOCAL_AMMUNITION[kind];
+    if (!spec || !player.alive || localTime < player.cooldownUntil) return;
+    const startX = player.x + player.facing * 25;
+    const startY = player.y - 29;
+    let vx = player.facing * spec.speed;
+    let vy = kind === "bomb" ? -5 : kind === "snowball" ? -1 : 0;
+
+    if (target) {
+      const angle = Math.atan2(target.y - 26 - startY, target.x - startX) + aimVariance;
+      vx = Math.cos(angle) * spec.speed;
+      vy = Math.sin(angle) * spec.speed;
+    }
+
+    state.projectiles.push({
+      owner: player.id,
+      kind,
+      x: startX,
+      y: startY,
+      vx,
+      vy,
+      damage: spec.damage,
+      radius: kind === "bomb" ? 8 : spec.radius,
+      blastRadius: spec.radius,
+      life: spec.life,
+      age: 0,
+    });
+    player.cooldownUntil = localTime + spec.cooldown;
+  }
+
+  function damageLocalPlayers(projectile, radius, centerX, centerY) {
+    state.players.forEach((player) => {
+      if (!player.alive || player.id === projectile.owner) return;
+      const distance = Math.hypot(player.x - centerX, player.y - 26 - centerY);
+      if (distance <= radius) {
+        player.health = Math.max(0, player.health - projectile.damage);
+        if (player.health === 0) player.alive = false;
+      }
+    });
+  }
+
+  function explodeLocalProjectile(projectile) {
+    state.explosions.push({
+      x: projectile.x,
+      y: projectile.y,
+      radius: projectile.blastRadius,
+      life: 0.35,
+    });
+    damageLocalPlayers(projectile, projectile.blastRadius, projectile.x, projectile.y);
+  }
+
+  function updateLocalGame() {
+    const scale = LOCAL_TICK_SECONDS * 60;
+    localTime += LOCAL_TICK_SECONDS;
+
+    state.players.filter((player) => player.isBot && player.alive).forEach(updateBot);
+    state.players.filter((player) => player.alive).forEach((player) => {
+      const oldY = player.y;
+      const direction = Number(player.input.right) - Number(player.input.left);
+      if (direction) {
+        player.x += direction * 4.5 * scale;
+        player.facing = direction;
+      }
+      player.x = Math.max(24, Math.min(976, player.x));
+
+      if (player.input.jump && player.on_ground) {
+        player.vy = -11;
+        player.on_ground = false;
+      }
+      player.vy += 0.48 * scale;
+      player.y += player.vy * scale;
+      player.on_ground = false;
+
+      for (const [left, right, platformY] of LOCAL_PLATFORMS) {
+        if (
+          player.vy >= 0 &&
+          oldY <= platformY &&
+          player.y >= platformY &&
+          player.x + 18 >= left &&
+          player.x - 18 <= right
+        ) {
+          player.y = platformY;
+          player.vy = 0;
+          player.on_ground = true;
+          break;
+        }
+      }
+      if (player.y >= LOCAL_FLOOR_Y) {
+        player.y = LOCAL_FLOOR_Y;
+        player.vy = 0;
+        player.on_ground = true;
+      }
+    });
+
+    const activeProjectiles = [];
+    state.projectiles.forEach((projectile) => {
+      projectile.age += LOCAL_TICK_SECONDS;
+      projectile.life -= LOCAL_TICK_SECONDS;
+      projectile.x += projectile.vx * scale;
+      projectile.y += projectile.vy * scale;
+      if (projectile.kind === "bomb") projectile.vy += 0.25 * scale;
+
+      if (projectile.kind === "bomb" && (projectile.life <= 0 || projectile.y >= LOCAL_FLOOR_Y)) {
+        explodeLocalProjectile(projectile);
+        return;
+      }
+
+      const hitPlayer = state.players.find((player) => {
+        if (!player.alive || (player.id === projectile.owner && projectile.age < 0.3)) return false;
+        return Math.hypot(player.x - projectile.x, player.y - 26 - projectile.y) < projectile.radius + 17;
+      });
+      if (hitPlayer) {
+        if (projectile.kind === "bomb") {
+          explodeLocalProjectile(projectile);
+        } else {
+          hitPlayer.health = Math.max(0, hitPlayer.health - projectile.damage);
+          if (hitPlayer.health === 0) hitPlayer.alive = false;
+        }
+        return;
+      }
+
+      if (projectile.life > 0 && projectile.x >= 0 && projectile.x <= 1000) {
+        activeProjectiles.push(projectile);
+      }
+    });
+    state.projectiles = activeProjectiles;
+
+    state.explosions.forEach((explosion) => {
+      explosion.life -= LOCAL_TICK_SECONDS;
+    });
+    state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
+    state.players = state.players.filter((player) => !player.isBot || player.alive);
+
+    const alivePlayers = state.players.filter((player) => player.alive);
+    if (!localHuman.alive || alivePlayers.length <= 1) {
+      state.status = "finished";
+      state.winner = alivePlayers.length === 1
+        ? alivePlayers[0].name
+        : localHuman.alive ? "Draw" : "Bots";
+      heldKeys.clear();
+      localHuman.input = { left: false, right: false, jump: false };
+    }
+  }
 
   function roundedRect(x, y, width, height, radius) {
     ctx.beginPath();
@@ -312,6 +609,23 @@
   }
 
   function draw() {
+    const now = performance.now();
+    const elapsed = Math.min((now - lastFrameTime) / 1000, 0.1);
+    lastFrameTime = now;
+    if (mode === "bots" && state.status === "playing") {
+      localAccumulator += elapsed;
+      let updated = false;
+      while (localAccumulator >= LOCAL_TICK_SECONDS && state.status === "playing") {
+        updateLocalGame();
+        localAccumulator -= LOCAL_TICK_SECONDS;
+        updated = true;
+      }
+      if (updated) {
+        renderPlayers();
+        updateMessage();
+      }
+    }
+
     drawBackground();
     drawExplosions();
     state.projectiles.forEach(drawProjectile);
