@@ -17,16 +17,29 @@
   const touchButtons = document.querySelectorAll("[data-touch-control]");
   let state = { status: "waiting", players: [], projectiles: [], explosions: [] };
   let playerId = null;
+  let isHost = false;
   let selectedAmmo = "snowball";
   let joined = false;
-  let polling = false;
   let joinInProgress = false;
+  let syncInProgress = false;
+  let syncTimer = null;
   let lastRevision = -1;
-  let pollRetryDelay = 0;
+  let nextSyncAt = 0;
+  let syncRetryDelay = 0;
+  let localProjectileId = 0;
+  let pendingFireKinds = [];
+  let handledFireRequestIds = new Set();
   let actionQueue = Promise.resolve();
 
-  const STATE_TICK_INTERVAL = 50;
-  const STATE_IDLE_POLL_INTERVAL = 1000;
+  const SYNC_INTERVAL = 125;
+  const WIDTH = 1000;
+  const FLOOR_Y = 458;
+  const PLATFORMS = [[265, 405, 365], [430, 570, 315], [595, 735, 365]];
+  const AMMUNITION = {
+    snowball: { speed: 10, damage: 18, radius: 9, life: 2.5, cooldown: 0.6 },
+    bomb: { speed: 6, damage: 38, radius: 85, life: 1.25, cooldown: 1 },
+    rocket: { speed: 13, damage: 28, radius: 7, life: 1.5, cooldown: 0.85 },
+  };
 
   async function apiRequest(path, method = "GET", body) {
     const options = { method, cache: "no-store" };
@@ -58,44 +71,133 @@
     lastRevision = revision;
     playerId = data.player_id;
     state = data.state;
+    state.projectiles ||= [];
+    state.explosions ||= [];
+    state.players.forEach((player) => {
+      player.input ||= { left: false, right: false, jump: false };
+    });
+    isHost = state.host_id === playerId;
     joined = true;
-    pollRetryDelay = 0;
+    syncRetryDelay = 0;
     setConnectionStatus(true, "Connected");
     renderPlayers();
     updateMessage();
     return true;
   }
 
-  function showRequestError(error, stopPolling = false) {
-    if (error.status === 401 || (stopPolling && error.status === 409)) {
+  function showRequestError(error) {
+    if (error.status === 401 || error.status === 409) {
       joined = false;
-      polling = false;
     }
     setConnectionStatus(false, "Connection lost — retrying…");
     message.textContent = error.message || "The arena is temporarily unavailable.";
   }
 
-  async function pollState() {
-    if (!joined) {
-      polling = false;
+  function currentInput() {
+    return {
+      left: heldTouchControls.has("left") || heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
+      right: heldTouchControls.has("right") || heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
+      jump: heldTouchControls.has("jump") || heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
+    };
+  }
+
+  function serializeState() {
+    return {
+      status: state.status,
+      winner: state.winner,
+      players: state.players,
+      projectiles: state.projectiles,
+      explosions: state.explosions,
+      next_projectile_id: state.next_projectile_id || 1,
+      processed_fire_ids: Array.from(handledFireRequestIds),
+    };
+  }
+
+  function mergeSyncedState(data) {
+    const incoming = data.state;
+    const revision = Number.isFinite(incoming.revision) ? incoming.revision : lastRevision + 1;
+    if (revision < lastRevision) return;
+    lastRevision = revision;
+    const rosterChanged = incoming.players.length !== state.players.length
+      || incoming.players.some((player) => !state.players.some((current) => current.id === player.id));
+    if (rosterChanged || incoming.status !== state.status) {
+      acceptState(data);
       return;
     }
-    try {
-      if (acceptState(await apiRequest("/api/state"))) pollRetryDelay = 0;
-    } catch (error) {
-      showRequestError(error, true);
-      if (joined) {
-        pollRetryDelay = Math.min(pollRetryDelay ? pollRetryDelay * 2 : 250, 4000);
+
+    isHost = incoming.host_id === playerId;
+    state.winner = incoming.winner;
+    state.players.forEach((player) => {
+      const synced = incoming.players.find((item) => item.id === player.id);
+      if (!synced) return;
+      player.input = synced.input || player.input;
+      if (player.id === playerId) player.input = currentInput();
+      player.rematch = synced.rematch;
+      if (isHost && !player.is_bot) return;
+      if (player.id === playerId) {
+        player.health = synced.health;
+        player.alive = synced.alive;
+        return;
       }
+      player.health = synced.health;
+      player.alive = synced.alive;
+      player.targetX = synced.x;
+      player.targetY = synced.y;
+    });
+
+    if (!isHost) {
+      incoming.projectiles.forEach((synced) => {
+        const existing = state.projectiles.find((item) => item.id === synced.id)
+          || state.projectiles.find((item) =>
+            item.owner === synced.owner && item.kind === synced.kind
+            && Math.abs(item.x - synced.x) < 70 && Math.abs(item.y - synced.y) < 70);
+        if (existing) {
+          existing.targetX = synced.x;
+          existing.targetY = synced.y;
+          Object.assign(existing, { ...synced, x: existing.x, y: existing.y });
+        } else {
+          state.projectiles.push({ ...synced, targetX: synced.x, targetY: synced.y });
+        }
+      });
+      const remoteIds = new Set(incoming.projectiles.map((item) => item.id));
+      state.projectiles = state.projectiles.filter((item) =>
+        remoteIds.has(item.id) || String(item.id).startsWith("local-"));
+      state.explosions = incoming.explosions.map((item) => ({ ...item }));
     }
-    if (joined) {
-      const humanCount = Math.max(1, state.players.filter((player) => !player.is_bot).length);
-      const interval = state.status === "playing"
-        ? STATE_TICK_INTERVAL * humanCount
-        : STATE_IDLE_POLL_INTERVAL;
-      window.setTimeout(pollState, Math.max(interval, pollRetryDelay));
-    } else {
-      polling = false;
+
+    (incoming.fire_requests || []).forEach((fireRequest) => {
+      if (handledFireRequestIds.has(fireRequest.id)) return;
+      handledFireRequestIds.add(fireRequest.id);
+      if (isHost && fireRequest.owner !== playerId) {
+        const shooter = state.players.find((player) => player.id === fireRequest.owner);
+        if (shooter) firePlayer(shooter, fireRequest.kind);
+      }
+    });
+    setConnectionStatus(true, "Connected");
+    renderPlayers();
+    updateMessage();
+  }
+
+  async function syncState() {
+    if (!joined || syncInProgress || performance.now() < nextSyncAt) return;
+    syncInProgress = true;
+    const fire = pendingFireKinds.shift();
+    const payload = { input: currentInput() };
+    if (fire) payload.fire = fire;
+    if (isHost && (state.status === "playing" || state.status === "finished")) {
+      payload.state = serializeState();
+    }
+    try {
+      mergeSyncedState(await apiRequest("/api/sync", "POST", payload));
+      syncRetryDelay = 0;
+      nextSyncAt = performance.now();
+    } catch (error) {
+      if (fire) pendingFireKinds.unshift(fire);
+      showRequestError(error);
+      syncRetryDelay = Math.min(syncRetryDelay ? syncRetryDelay * 2 : 250, 4000);
+      nextSyncAt = performance.now() + syncRetryDelay;
+    } finally {
+      syncInProgress = false;
     }
   }
 
@@ -105,10 +207,7 @@
     botsButton.disabled = true;
     try {
       acceptState(await apiRequest("/api/join", "POST", { bots: withBots }));
-      if (!polling) {
-        polling = true;
-        pollState();
-      }
+      if (syncTimer === null) syncTimer = window.setInterval(syncState, SYNC_INTERVAL);
     } catch (error) {
       showRequestError(error);
       if (error.status !== 401 && error.status !== 409) {
@@ -182,16 +281,181 @@
     });
   }
 
-  function sendInput() {
-    enqueueAction("/api/input", {
-      left: heldTouchControls.has("left") || heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
-      right: heldTouchControls.has("right") || heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
-      jump: heldTouchControls.has("jump") || heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
+  function firePlayer(player, kind) {
+    const now = Date.now() / 1000;
+    const spec = AMMUNITION[kind];
+    if (!spec || !player.alive || now < (player.cooldown_until || 0)) return false;
+    const facing = player.facing;
+    const id = isHost
+      ? (state.next_projectile_id = (state.next_projectile_id || 1) + 1) - 1
+      : `local-${playerId}-${++localProjectileId}`;
+    state.projectiles.push({
+      id,
+      owner: player.id,
+      kind,
+      x: player.x + facing * 25,
+      y: player.y - 29,
+      vx: facing * spec.speed,
+      vy: kind === "bomb" ? -5 : kind === "snowball" ? -1 : 0,
+      damage: spec.damage,
+      radius: kind === "bomb" ? 8 : spec.radius,
+      life: spec.life,
+      age: 0,
+    });
+    player.cooldown_until = now + spec.cooldown;
+    return true;
+  }
+
+  function updateBotInputs(now) {
+    const players = state.players;
+    players.forEach((bot) => {
+      if (!bot.is_bot || !bot.alive) return;
+      const opponents = players.filter((player) => player.id !== bot.id && player.alive);
+      const humans = opponents.filter((player) => !player.is_bot);
+      const targets = humans.length ? humans : opponents;
+      if (!targets.length) {
+        bot.input = { left: false, right: false, jump: false };
+        return;
+      }
+      const target = targets.reduce((nearest, player) =>
+        Math.abs(player.x - bot.x) < Math.abs(nearest.x - bot.x) ? player : nearest);
+      const difference = target.x - bot.x;
+      const direction = difference >= 0 ? 1 : -1;
+      bot.facing = direction;
+      bot.input.left = difference < -70;
+      bot.input.right = difference > 70;
+      bot.ai_ticks = (bot.ai_ticks || 0) + 1;
+      bot.input.jump = bot.on_ground && bot.ai_ticks % 70 === bot.slot * 9;
+      if (now >= (bot.cooldown_until || 0)) firePlayer(bot, "snowball");
     });
   }
 
+  function explode(projectile) {
+    state.explosions.push({
+      x: projectile.x,
+      y: projectile.y,
+      radius: AMMUNITION.bomb.radius,
+      life: 0.35,
+    });
+    state.players.forEach((player) => {
+      if (!player.alive || player.id === projectile.owner) return;
+      const distance = Math.hypot(player.x - projectile.x, player.y - 26 - projectile.y);
+      if (distance <= AMMUNITION.bomb.radius) {
+        player.health = Math.max(0, player.health - AMMUNITION.bomb.damage);
+        if (player.health === 0) player.alive = false;
+      }
+    });
+  }
+
+  function stepSimulation(deltaSeconds) {
+    if (state.status !== "playing") return;
+    const delta = Math.max(0.001, Math.min(deltaSeconds, 0.05));
+    const scale = delta * 60;
+    const now = Date.now() / 1000;
+    if (isHost) updateBotInputs(now);
+
+    state.players.forEach((player) => {
+      if (!player.alive) return;
+      const oldY = player.y;
+      const input = player.input || {};
+      const direction = Number(Boolean(input.right)) - Number(Boolean(input.left));
+      if (direction) {
+        player.x += direction * 4.5 * scale;
+        player.facing = direction;
+      }
+      player.x = Math.max(24, Math.min(WIDTH - 24, player.x));
+      if (input.jump && player.on_ground) {
+        player.vy = -11;
+        player.on_ground = false;
+      }
+      player.vy = (player.vy || 0) + 0.48 * scale;
+      player.y += player.vy * scale;
+      player.on_ground = false;
+
+      for (const [left, right, platformY] of PLATFORMS) {
+        if (
+          player.vy >= 0 && oldY <= platformY && player.y >= platformY
+          && player.x + 18 >= left && player.x - 18 <= right
+        ) {
+          player.y = platformY;
+          player.vy = 0;
+          player.on_ground = true;
+          break;
+        }
+      }
+      if (player.y >= FLOOR_Y) {
+        player.y = FLOOR_Y;
+        player.vy = 0;
+        player.on_ground = true;
+      }
+    });
+
+    const activeProjectiles = [];
+    state.projectiles.forEach((projectile) => {
+      projectile.age += delta;
+      projectile.life -= delta;
+      projectile.x += projectile.vx * scale;
+      projectile.y += projectile.vy * scale;
+      if (projectile.kind === "bomb") projectile.vy += 0.25 * scale;
+      if (projectile.kind === "bomb" && (projectile.life <= 0 || projectile.y >= FLOOR_Y)) {
+        explode(projectile);
+        return;
+      }
+
+      const hitPlayer = state.players.find((player) =>
+        player.alive
+        && !(player.id === projectile.owner && projectile.age < 0.3)
+        && Math.hypot(player.x - projectile.x, player.y - 26 - projectile.y)
+          < projectile.radius + 17);
+      if (hitPlayer) {
+        if (projectile.kind === "bomb") explode(projectile);
+        else {
+          hitPlayer.health = Math.max(0, hitPlayer.health - projectile.damage);
+          if (hitPlayer.health === 0) hitPlayer.alive = false;
+        }
+        return;
+      }
+      if (projectile.life > 0 && projectile.x >= 0 && projectile.x <= WIDTH) {
+        activeProjectiles.push(projectile);
+      }
+    });
+    state.projectiles = activeProjectiles;
+    state.explosions.forEach((explosion) => { explosion.life -= delta; });
+    state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
+
+    if (state.players.length === 3 && state.players.filter((player) => player.alive).length <= 1) {
+      const alive = state.players.filter((player) => player.alive);
+      state.winner = alive.length === 1 ? alive[0].name : "Draw";
+      state.status = "finished";
+      renderPlayers();
+      updateMessage();
+    }
+
+    if (!isHost) {
+      state.players.forEach((player) => {
+        if (player.id === playerId || !Number.isFinite(player.targetX)) return;
+        const smoothing = Math.min(1, delta * 12);
+        player.x += (player.targetX - player.x) * smoothing;
+        player.y += (player.targetY - player.y) * smoothing;
+      });
+      state.projectiles.forEach((projectile) => {
+        if (!Number.isFinite(projectile.targetX)) return;
+        const smoothing = Math.min(1, delta * 12);
+        projectile.x += (projectile.targetX - projectile.x) * smoothing;
+        projectile.y += (projectile.targetY - projectile.y) * smoothing;
+      });
+    }
+  }
+
+  function sendInput() {
+    const mine = state.players.find((player) => player.id === playerId);
+    if (mine) mine.input = currentInput();
+  }
+
   function fireSelectedAmmo() {
-    enqueueAction("/api/fire", { kind: selectedAmmo });
+    const mine = state.players.find((player) => player.id === playerId);
+    if (!mine || state.status !== "playing") return;
+    if (firePlayer(mine, selectedAmmo)) pendingFireKinds.push(selectedAmmo);
   }
 
   function updateTouchButton(control) {
@@ -439,7 +703,11 @@
     });
   }
 
-  function draw() {
+  let lastFrameAt = performance.now();
+  function draw(frameAt) {
+    const delta = Math.min((frameAt - lastFrameAt) / 1000, 0.05);
+    lastFrameAt = frameAt;
+    stepSimulation(delta);
     drawBackground();
     drawExplosions();
     state.projectiles.forEach(drawProjectile);
