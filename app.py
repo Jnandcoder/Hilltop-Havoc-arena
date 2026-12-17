@@ -1,6 +1,7 @@
 import copy
 import os
 import json
+import math
 import secrets
 import threading
 import tempfile
@@ -252,11 +253,7 @@ def make_authenticated_response(id_token, name):
 
 WIDTH = 1000
 FLOOR_Y = 458
-TICK_SECONDS = 1 / 20
-MAX_TICK_SECONDS = 0.2
 INACTIVE_PLAYER_MS = 10_000
-PLATFORMS = ((265, 405, 365), (430, 570, 315), (595, 735, 365))
-PLAYER_COLORS = ("#ff6b4a", "#ffd166", "#5de2c2")
 
 match_lock = threading.RLock()
 INITIAL_MATCH = {
@@ -265,8 +262,10 @@ INITIAL_MATCH = {
     "projectiles": [],
     "explosions": [],
     "winner": None,
+    "host_id": None,
     "next_projectile_id": 1,
-    "last_tick_at": 0,
+    "next_fire_request_id": 1,
+    "pending_fire_requests": [],
 }
 match = copy.deepcopy(INITIAL_MATCH)
 
@@ -296,7 +295,10 @@ def public_state(state=None):
     return {
         "status": state.get("status", "waiting"),
         "winner": state.get("winner"),
+        "host_id": state.get("host_id"),
         "revision": state.get("revision", 0),
+        "next_projectile_id": state.get("next_projectile_id", 1),
+        "fire_requests": copy.deepcopy(state.get("pending_fire_requests", [])),
         "players": [
             {
                 "id": player["id"],
@@ -309,12 +311,20 @@ def public_state(state=None):
                 "alive": player["alive"],
                 "rematch": player["rematch"],
                 "is_bot": player.get("is_bot", False),
+                "vx": round(player.get("vx", 0), 2),
+                "vy": round(player.get("vy", 0), 2),
+                "on_ground": player.get("on_ground", False),
+                "input": player.get("input", {"left": False, "right": False, "jump": False}),
+                "cooldown_until": player.get("cooldown_until", 0),
+                "ai_ticks": player.get("ai_ticks", 0),
             }
             for player in sorted(state.get("players", {}).values(), key=lambda item: item["slot"])
         ],
         "projectiles": [
-            {key: round(value, 1) if isinstance(value, float) else value for key, value in item.items()
-             if key != "owner"}
+            {
+                key: round(value, 1) if isinstance(value, float) else value
+                for key, value in item.items()
+            }
             for item in state.get("projectiles", [])
         ],
         "explosions": [
@@ -364,30 +374,9 @@ def start_match():
     reset_players()
     match["projectiles"].clear()
     match["explosions"].clear()
+    match["pending_fire_requests"] = []
     match["winner"] = None
     match["status"] = "playing"
-    match["last_tick_at"] = int(time.time() * 1000)
-
-
-def finish_match():
-    alive_players = [player for player in match["players"].values() if player["alive"]]
-    match["winner"] = alive_players[0]["name"] if len(alive_players) == 1 else "Draw"
-    match["status"] = "finished"
-
-
-def explode(projectile):
-    radius = AMMUNITION["bomb"]["radius"]
-    match["explosions"].append(
-        {"x": projectile["x"], "y": projectile["y"], "radius": radius, "life": 0.35}
-    )
-    for player in match["players"].values():
-        if not player["alive"] or player["id"] == projectile["owner"]:
-            continue
-        distance = ((player["x"] - projectile["x"]) ** 2 + (player["y"] - 26 - projectile["y"]) ** 2) ** 0.5
-        if distance <= radius:
-            player["health"] = max(0, player["health"] - AMMUNITION["bomb"]["damage"])
-            if player["health"] == 0:
-                player["alive"] = False
 
 
 def cleanup_inactive_players(now_ms):
@@ -403,6 +392,13 @@ def cleanup_inactive_players(now_ms):
     for player_id in stale_ids:
         match["players"].pop(player_id, None)
 
+    if match.get("host_id") in stale_ids:
+        humans = [
+            player for player in match["players"].values()
+            if not player.get("is_bot")
+        ]
+        match["host_id"] = humans[0]["id"] if humans else None
+
     if not any(not player.get("is_bot") for player in match["players"].values()):
         match["players"] = {
             player_id: player
@@ -414,6 +410,7 @@ def cleanup_inactive_players(now_ms):
     match["winner"] = None
     match["projectiles"].clear()
     match["explosions"].clear()
+    match["pending_fire_requests"] = []
     reset_players()
     return True
 
@@ -448,6 +445,8 @@ def add_user_to_match(user, now_ms):
     match["players"][user["id"]] = create_player(
         user["id"], user["name"], slot, now_ms
     )
+    if match.get("host_id") is None:
+        match["host_id"] = user["id"]
     return True
 
 
@@ -456,35 +455,6 @@ def add_bot_to_match(slot, now_ms):
     match["players"][bot_id] = create_player(
         bot_id, f"Bot {slot}", slot, now_ms, is_bot=True
     )
-
-
-def update_bot_inputs(now_seconds):
-    players = list(match["players"].values())
-    for bot in players:
-        if not bot.get("is_bot") or not bot["alive"]:
-            continue
-        opponents = [
-            player for player in players
-            if player["id"] != bot["id"] and player["alive"]
-        ]
-        human_opponents = [player for player in opponents if not player.get("is_bot")]
-        targets = human_opponents or opponents
-        if not targets:
-            bot["input"] = {"left": False, "right": False, "jump": False}
-            continue
-
-        target = min(targets, key=lambda player: abs(player["x"] - bot["x"]))
-        difference = target["x"] - bot["x"]
-        direction = 1 if difference >= 0 else -1
-        bot["facing"] = direction
-        bot["input"]["left"] = difference < -70
-        bot["input"]["right"] = difference > 70
-        bot["ai_ticks"] = bot.get("ai_ticks", 0) + 1
-        bot["input"]["jump"] = (
-            bot["on_ground"] and bot["ai_ticks"] % 70 == bot["slot"] * 9
-        )
-        if now_seconds >= bot["cooldown_until"]:
-            fire_player(bot, "snowball", now_seconds)
 
 
 def fire_player(player, kind, now_seconds=None):
@@ -512,93 +482,6 @@ def fire_player(player, kind, now_seconds=None):
     match["next_projectile_id"] += 1
     player["cooldown_until"] = now + spec["cooldown"]
     return True
-
-
-def update_game(delta_seconds=TICK_SECONDS):
-    delta = max(0.001, min(delta_seconds, MAX_TICK_SECONDS))
-    scale = delta * 60
-    for player in match["players"].values():
-        if not player["alive"]:
-            continue
-
-        old_y = player["y"]
-        direction = int(player["input"]["right"]) - int(player["input"]["left"])
-        if direction:
-            player["x"] += direction * 4.5 * scale
-            player["facing"] = direction
-        player["x"] = max(24, min(WIDTH - 24, player["x"]))
-
-        if player["input"]["jump"] and player["on_ground"]:
-            player["vy"] = -11
-            player["on_ground"] = False
-        player["vy"] += 0.48 * scale
-        player["y"] += player["vy"] * scale
-        player["on_ground"] = False
-
-        for left, right, platform_y in PLATFORMS:
-            if (
-                player["vy"] >= 0
-                and old_y <= platform_y
-                and player["y"] >= platform_y
-                and player["x"] + 18 >= left
-                and player["x"] - 18 <= right
-            ):
-                player["y"] = platform_y
-                player["vy"] = 0
-                player["on_ground"] = True
-                break
-
-        if player["y"] >= FLOOR_Y:
-            player["y"] = FLOOR_Y
-            player["vy"] = 0
-            player["on_ground"] = True
-
-    active_projectiles = []
-    for projectile in match["projectiles"]:
-        projectile["age"] += delta
-        projectile["life"] -= delta
-        projectile["x"] += projectile["vx"] * scale
-        projectile["y"] += projectile["vy"] * scale
-        if projectile["kind"] == "bomb":
-            projectile["vy"] += 0.25 * scale
-
-        if projectile["kind"] == "bomb" and (
-            projectile["life"] <= 0 or projectile["y"] >= FLOOR_Y
-        ):
-            explode(projectile)
-            continue
-
-        hit_player = None
-        for player in match["players"].values():
-            if (
-                not player["alive"]
-                or player["id"] == projectile["owner"] and projectile["age"] < 0.3
-            ):
-                continue
-            distance = ((player["x"] - projectile["x"]) ** 2 + (player["y"] - 26 - projectile["y"]) ** 2) ** 0.5
-            if distance < projectile["radius"] + 17:
-                hit_player = player
-                break
-
-        if hit_player is not None:
-            if projectile["kind"] == "bomb":
-                explode(projectile)
-            else:
-                hit_player["health"] = max(0, hit_player["health"] - projectile["damage"])
-                if hit_player["health"] == 0:
-                    hit_player["alive"] = False
-            continue
-
-        if projectile["life"] > 0 and 0 <= projectile["x"] <= WIDTH:
-            active_projectiles.append(projectile)
-    match["projectiles"] = active_projectiles
-
-    for explosion in match["explosions"]:
-        explosion["life"] -= delta
-    match["explosions"] = [item for item in match["explosions"] if item["life"] > 0]
-
-    if len(match["players"]) == 3 and sum(player["alive"] for player in match["players"].values()) <= 1:
-        finish_match()
 
 
 @app.route("/")
@@ -753,6 +636,9 @@ def api_join():
         else:
             player["last_seen"] = now_ms
             changed = True
+        if match.get("host_id") is None:
+            match["host_id"] = user["id"]
+            changed = True
 
         if start_with_bots:
             bots = [player for player in match["players"].values() if player.get("is_bot")]
@@ -883,14 +769,6 @@ def api_state():
             player["last_seen"] = now_ms
             changed = True
 
-        if match["status"] == "playing":
-            tick_now_ms = int(time.time() * 1000)
-            last_tick_ms = match.get("last_tick_at") or tick_now_ms - int(TICK_SECONDS * 1000)
-            delta_seconds = (tick_now_ms - last_tick_ms) / 1000
-            match["last_tick_at"] = tick_now_ms
-            update_bot_inputs(tick_now_ms / 1000)
-            update_game(delta_seconds)
-            changed = True
         return changed
 
     state, error = api_mutate_match(poll_state)
@@ -898,6 +776,204 @@ def api_state():
         return error
     if user["id"] not in state.get("players", {}):
         return jsonify({"error": failure.get("reason", "Could not join the arena.")}), 409
+    return api_state_response(state, user["id"])
+
+
+def apply_host_snapshot(snapshot):
+    if (
+        not isinstance(snapshot, dict)
+        or snapshot.get("status") not in ("playing", "finished")
+        or not isinstance(snapshot.get("players"), list)
+        or not isinstance(snapshot.get("projectiles"), list)
+        or not isinstance(snapshot.get("explosions"), list)
+        or len(snapshot["projectiles"]) > 100
+        or len(snapshot["explosions"]) > 100
+    ):
+        return False
+
+    incoming_players = {
+        item.get("id"): item
+        for item in snapshot["players"]
+        if isinstance(item, dict)
+    }
+    if set(incoming_players) != set(match["players"]):
+        return False
+
+    numeric_fields = ("x", "y", "vx", "vy", "facing", "health", "cooldown_until", "ai_ticks")
+    for player_id, player in match["players"].items():
+        incoming = incoming_players[player_id]
+        for field in numeric_fields:
+            value = incoming.get(field)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                return False
+        if (
+            not 24 <= incoming["x"] <= WIDTH - 24
+            or not 0 <= incoming["health"] <= 100
+            or incoming["facing"] not in (-1, 1)
+            or incoming["ai_ticks"] < 0
+        ):
+            return False
+        if not isinstance(incoming.get("alive"), bool) or not isinstance(incoming.get("on_ground"), bool):
+            return False
+        if not isinstance(incoming.get("input"), dict) or any(
+            type(incoming["input"].get(key)) is not bool for key in ("left", "right", "jump")
+        ):
+            return False
+
+    for player_id, player in match["players"].items():
+        incoming = incoming_players[player_id]
+        for field in numeric_fields + ("alive", "on_ground"):
+            player[field] = incoming[field]
+        if player.get("is_bot"):
+            player["input"] = {
+                key: incoming["input"][key] for key in ("left", "right", "jump")
+            }
+
+    projectiles = []
+    for item in snapshot["projectiles"]:
+        if (
+            not isinstance(item, dict)
+            or item.get("owner") not in match["players"]
+            or item.get("kind") not in AMMUNITION
+            or isinstance(item.get("id"), bool)
+            or not isinstance(item.get("id"), (int, str))
+            or any(
+                isinstance(item.get(field), bool)
+                or not isinstance(item.get(field), (int, float))
+                or not math.isfinite(item[field])
+                for field in ("x", "y", "vx", "vy", "damage", "radius", "life", "age")
+            )
+            or item["radius"] <= 0
+            or item["life"] < 0
+        ):
+            return False
+        projectiles.append({
+            key: item[key]
+            for key in ("id", "owner", "kind", "x", "y", "vx", "vy", "damage", "radius", "life", "age")
+        })
+
+    explosions = []
+    for item in snapshot["explosions"]:
+        if (
+            not isinstance(item, dict)
+            or any(
+                isinstance(item.get(field), bool)
+                or not isinstance(item.get(field), (int, float))
+                or not math.isfinite(item[field])
+                for field in ("x", "y", "radius", "life")
+            )
+            or item["radius"] <= 0
+            or item["life"] < 0
+        ):
+            return False
+        explosions.append({key: item[key] for key in ("x", "y", "radius", "life")})
+
+    match["projectiles"] = projectiles
+    match["explosions"] = explosions
+    match["status"] = snapshot["status"]
+    match["winner"] = snapshot.get("winner")
+    next_id = snapshot.get("next_projectile_id")
+    if isinstance(next_id, int) and not isinstance(next_id, bool) and next_id > 0:
+        match["next_projectile_id"] = next_id
+    processed_fires = snapshot.get("processed_fire_ids", [])
+    if isinstance(processed_fires, list):
+        processed = {
+            item for item in processed_fires
+            if isinstance(item, int) and not isinstance(item, bool)
+        }
+        match["pending_fire_requests"] = [
+            item for item in match.get("pending_fire_requests", [])
+            if item.get("id") not in processed
+        ]
+    return True
+
+
+@app.route("/api/sync", methods=["POST"])
+def api_sync():
+    user, error = api_user()
+    if error:
+        return error
+
+    data = request.get_json(silent=True)
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("input"), dict)
+        or any(type(data["input"].get(key)) is not bool for key in ("left", "right", "jump"))
+    ):
+        return jsonify({"error": "Movement input must include boolean left, right, and jump values."}), 400
+
+    snapshot = data.get("state")
+    if snapshot is not None and not isinstance(snapshot, dict):
+        return jsonify({"error": "Invalid arena snapshot."}), 400
+    fire_kind = data.get("fire")
+    if fire_kind is not None and fire_kind not in AMMUNITION:
+        return jsonify({"error": "Choose a valid ammo type."}), 400
+    result = {"player": False, "host": False, "snapshot": False}
+    failure = {}
+
+    def synchronize():
+        failure.clear()
+        result.update(player=False, host=False, snapshot=False)
+        removed_inactive_player = cleanup_inactive_players(int(time.time() * 1000))
+        player = match["players"].get(user["id"])
+        if player is None:
+            failure["reason"] = "Join the arena before synchronizing."
+            return changed
+
+        now_ms = int(time.time() * 1000)
+        player["last_seen"] = now_ms
+        if match["status"] == "playing" and player["alive"]:
+            player["input"] = {
+                key: data["input"][key] for key in ("left", "right", "jump")
+            }
+        result["player"] = True
+        result["host"] = match.get("host_id") == user["id"]
+
+        if snapshot is not None:
+            if not result["host"]:
+                failure["reason"] = "Only the arena host can publish match state."
+                return True
+            snapshot_players = snapshot.get("players")
+            snapshot_ids = {
+                item.get("id") for item in snapshot_players
+                if isinstance(item, dict)
+            } if isinstance(snapshot_players, list) else set()
+            if (
+                removed_inactive_player
+                and isinstance(snapshot_players, list)
+                and snapshot_ids != set(match["players"])
+            ):
+                result["snapshot"] = True
+            else:
+                result["snapshot"] = apply_host_snapshot(snapshot)
+            if not result["snapshot"]:
+                failure["reason"] = "The host sent an invalid arena snapshot."
+                return True
+            # Keep the host's newest input, while human opponents' inputs are owned
+            # by their own sync requests.
+            player["input"] = {
+                key: data["input"][key] for key in ("left", "right", "jump")
+            }
+        if fire_kind is not None and match["status"] == "playing" and player["alive"]:
+            match.setdefault("pending_fire_requests", []).append(
+                {
+                    "id": match.get("next_fire_request_id", 1),
+                    "owner": user["id"],
+                    "kind": fire_kind,
+                }
+            )
+            match["next_fire_request_id"] = match.get("next_fire_request_id", 1) + 1
+        return True
+
+    state, error = api_mutate_match(synchronize)
+    if error:
+        return error
+    if failure.get("reason"):
+        status = 403 if "Only the arena host" in failure["reason"] else 400
+        return jsonify({"error": failure["reason"]}), status
+    if not result["player"]:
+        return jsonify({"error": failure.get("reason", "Join the arena before synchronizing.")}), 409
+
     return api_state_response(state, user["id"])
 
 

@@ -325,7 +325,7 @@ class OnlineArenaTests(unittest.TestCase):
             state_response.json["state"]["revision"],
             joined[-1].json["state"]["revision"],
         )
-        self.assertNotEqual(
+        self.assertEqual(
             self.firebase_data["/arena/current"]["players"][player_id]["y"],
             previous_y,
         )
@@ -355,9 +355,75 @@ class OnlineArenaTests(unittest.TestCase):
         players = response.json["state"]["players"]
         self.assertEqual(len(players), 3)
         self.assertEqual(sum(player["is_bot"] for player in players), 2)
-        polled_state = browser.get("/api/state")
-        self.assertEqual(polled_state.status_code, 200)
-        self.assertEqual(len(self.firebase_data["/arena/current"]["projectiles"]), 2)
+        self.assertEqual(self.firebase_data["/arena/current"]["projectiles"], [])
+
+    def test_host_sync_publishes_local_physics_and_queues_remote_fire(self):
+        browser = self.create_account(0)
+        browser.post("/api/join", json={})
+        joined = browser.post("/api/join", json={"bots": True}).json
+        snapshot = joined["state"]
+        snapshot["players"][0]["x"] += 12
+
+        response = browser.post(
+            "/api/sync",
+            json={
+                "input": {"left": False, "right": True, "jump": False},
+                "state": {
+                    "status": "playing",
+                    "winner": None,
+                    "players": snapshot["players"],
+                    "projectiles": [],
+                    "explosions": [],
+                    "next_projectile_id": 1,
+                    "processed_fire_ids": [],
+                },
+                "fire": "rocket",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.firebase_data["/arena/current"]["players"]["uid-0"]["x"], snapshot["players"][0]["x"])
+        self.assertEqual(response.json["state"]["fire_requests"][0]["kind"], "rocket")
+
+        synced_state = response.json["state"]
+        acknowledged = browser.post(
+            "/api/sync",
+            json={
+                "input": {"left": False, "right": True, "jump": False},
+                "state": {
+                    "status": synced_state["status"],
+                    "winner": synced_state["winner"],
+                    "players": synced_state["players"],
+                    "projectiles": synced_state["projectiles"],
+                    "explosions": synced_state["explosions"],
+                    "next_projectile_id": synced_state["next_projectile_id"],
+                    "processed_fire_ids": [1],
+                },
+            },
+        )
+        self.assertEqual(acknowledged.status_code, 200)
+        self.assertEqual(acknowledged.json["state"]["fire_requests"], [])
+
+    def test_only_host_can_publish_physics_snapshots(self):
+        browsers = [self.create_account(index) for index in range(2)]
+        joined = [browser.post("/api/join", json={}) for browser in browsers]
+        self.assertTrue(all(response.status_code == 200 for response in joined))
+        snapshot = joined[-1].json["state"]
+
+        response = browsers[1].post(
+            "/api/sync",
+            json={
+                "input": {"left": False, "right": False, "jump": False},
+                "state": {
+                    "status": "playing",
+                    "players": snapshot["players"],
+                    "projectiles": [],
+                    "explosions": [],
+                },
+            },
+        )
+
+        self.assertEqual(response.status_code, 403)
 
     def test_state_poll_removes_players_inactive_for_ten_seconds(self):
         browsers = [self.create_account(index) for index in range(3)]
