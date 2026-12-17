@@ -2,6 +2,7 @@ import copy
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,7 +37,6 @@ class OnlineArenaTests(unittest.TestCase):
     def setUp(self):
         self.accounts_by_email = {}
         self.accounts_by_id = {}
-        self.clients = []
         self.firebase_app = object()
         self.firebase_data = {"/arena/current": copy.deepcopy(game.INITIAL_MATCH)}
         self.save_player_profile = game.save_player_profile
@@ -48,10 +48,6 @@ class OnlineArenaTests(unittest.TestCase):
         self.firebase_patch = patch.object(game, "get_firebase_app", return_value=self.firebase_app)
         self.firebase_patch.start()
         self.addCleanup(self.firebase_patch.stop)
-
-        self.sync_patch = patch.object(game, "start_instance_tasks")
-        self.sync_patch.start()
-        self.addCleanup(self.sync_patch.stop)
 
         self.database_patch = patch.object(
             game.db,
@@ -110,19 +106,8 @@ class OnlineArenaTests(unittest.TestCase):
         self.addCleanup(self.verify_cookie_patch.stop)
 
         with game.match_lock:
-            game.match.update(
-                status="waiting",
-                players={},
-                projectiles=[],
-                explosions=[],
-                winner=None,
-                next_projectile_id=1,
-            )
-
-    def tearDown(self):
-        for client in self.clients:
-            if client.is_connected():
-                client.disconnect()
+            game.match.clear()
+            game.match.update(copy.deepcopy(game.INITIAL_MATCH))
 
     def fake_auth_request(self, operation, payload):
         email = payload["email"]
@@ -302,62 +287,92 @@ class OnlineArenaTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(token_path.read_text(encoding="utf-8"), "test-token")
 
-    def test_leader_lease_is_exclusive_and_expires(self):
-        with patch.object(game, "SERVER_INSTANCE_ID", "first-instance"):
-            self.assertTrue(game.renew_leader_lease())
-        with patch.object(game, "SERVER_INSTANCE_ID", "second-instance"):
-            self.assertFalse(game.renew_leader_lease())
-            self.firebase_data["/arena/leader"]["expiresAt"] = 0
-            self.assertTrue(game.renew_leader_lease())
+    def test_rest_join_input_fire_and_state_share_firebase_match(self):
+        browsers = [self.create_account(index) for index in range(4)]
+        joined = [
+            browser.post("/api/join", json={})
+            for browser in browsers[:3]
+        ]
+        self.assertTrue(all(response.status_code == 200 for response in joined))
+        self.assertEqual(joined[-1].json["state"]["status"], "playing")
+        self.assertEqual(len(joined[-1].json["state"]["players"]), 3)
 
-    def test_three_accounts_join_one_match_and_fourth_is_rejected(self):
-        landing = game.app.test_client().get("/")
-        self.assertEqual(landing.status_code, 200)
-        self.assertIn(b"Sign in", landing.data)
-
-        browsers = [self.create_account(index) for index in range(3)]
-        browsers[0].post("/logout")
-        bad_login = browsers[0].post(
-            "/auth",
-            data={"mode": "login", "email": "rival0@example.com", "password": "wrong-pass"},
-            follow_redirects=True,
+        input_response = browsers[0].post(
+            "/api/input",
+            json={"left": True, "right": False, "jump": True},
         )
-        self.assertIn(b"Email or password is incorrect", bad_login.data)
-        good_login = browsers[0].post(
-            "/auth",
-            data={"mode": "login", "email": "rival0@example.com", "password": "safe-test-pass"},
-        )
-        self.assertEqual(good_login.status_code, 302)
-
-        for browser in browsers:
-            self.clients.append(game.socketio.test_client(game.app, flask_test_client=browser))
-
-        self.assertTrue(all(client.is_connected() for client in self.clients))
-        self.clients[-1].emit("request_state")
-        initial_state = next(
-            event["args"][0]
-            for event in self.clients[-1].get_received()
-            if event["name"] == "game_state"
-        )
-        self.assertEqual(initial_state["status"], "playing")
-        self.assertEqual(len(initial_state["players"]), 3)
-        with game.match_lock:
-            self.assertEqual(game.match["status"], "playing")
-            self.assertEqual(len(game.match["players"]), 3)
-            self.assertEqual(len(game.match["projectiles"]), 0)
-
-        self.clients[0].emit("attack", {"kind": "bomb"})
+        self.assertEqual(input_response.status_code, 200)
+        player_id = "uid-0"
         self.assertEqual(
-        self.firebase_data["/arena/current"]["projectiles"][0]["kind"],
-        "bomb",
+            self.firebase_data["/arena/current"]["players"][player_id]["input"],
+            {"left": True, "right": False, "jump": True},
         )
-        with game.match_lock:
-            self.assertEqual(len(game.match["projectiles"]), 1)
-            self.assertEqual(game.match["projectiles"][0]["kind"], "bomb")
 
-        fourth_browser = self.create_account(4)
-        fourth_client = game.socketio.test_client(game.app, flask_test_client=fourth_browser)
-        self.assertFalse(fourth_client.is_connected())
+        fire_response = browsers[0].post("/api/fire", json={"kind": "bomb"})
+        self.assertEqual(fire_response.status_code, 200)
+        self.assertTrue(fire_response.json["fired"])
+        self.assertEqual(
+            self.firebase_data["/arena/current"]["projectiles"][0]["kind"],
+            "bomb",
+        )
+
+        previous_y = self.firebase_data["/arena/current"]["players"][player_id]["y"]
+        state_response = browsers[0].get("/api/state")
+        self.assertEqual(state_response.status_code, 200)
+        self.assertEqual(state_response.headers["Cache-Control"], "no-store")
+        self.assertEqual(state_response.json["player_id"], player_id)
+        self.assertGreater(
+            state_response.json["state"]["revision"],
+            joined[-1].json["state"]["revision"],
+        )
+        self.assertNotEqual(
+            self.firebase_data["/arena/current"]["players"][player_id]["y"],
+            previous_y,
+        )
+
+        full_response = browsers[3].post("/api/join", json={})
+        self.assertEqual(full_response.status_code, 409)
+
+    def test_rest_arena_endpoints_require_login_and_validate_input(self):
+        client = game.app.test_client()
+        self.assertEqual(client.post("/api/join", json={}).status_code, 401)
+
+        browser = self.create_account(0)
+        self.assertEqual(browser.post("/api/join", json={}).status_code, 200)
+        invalid_input = browser.post(
+            "/api/input",
+            json={"left": "true", "right": False, "jump": False},
+        )
+        self.assertEqual(invalid_input.status_code, 400)
+
+    def test_solo_player_can_start_match_with_two_bots(self):
+        browser = self.create_account(0)
+        self.assertEqual(browser.post("/api/join", json={}).status_code, 200)
+        response = browser.post("/api/join", json={"bots": True})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["state"]["status"], "playing")
+        players = response.json["state"]["players"]
+        self.assertEqual(len(players), 3)
+        self.assertEqual(sum(player["is_bot"] for player in players), 2)
+        polled_state = browser.get("/api/state")
+        self.assertEqual(polled_state.status_code, 200)
+        self.assertEqual(len(self.firebase_data["/arena/current"]["projectiles"]), 2)
+
+    def test_state_poll_removes_players_inactive_for_ten_seconds(self):
+        browsers = [self.create_account(index) for index in range(3)]
+        for browser in browsers:
+            self.assertEqual(browser.post("/api/join", json={}).status_code, 200)
+
+        self.firebase_data["/arena/current"]["players"]["uid-0"]["last_seen"] = (
+            int(time.time() * 1000) - game.INACTIVE_PLAYER_MS - 1
+        )
+        response = browsers[1].get("/api/state")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["state"]["status"], "waiting")
+        self.assertEqual(len(response.json["state"]["players"]), 2)
+        self.assertNotIn("uid-0", self.firebase_data["/arena/current"]["players"])
 
     def test_player_profile_and_live_state_use_realtime_database_paths(self):
         profile_ref = Mock()

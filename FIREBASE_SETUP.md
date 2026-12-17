@@ -1,6 +1,6 @@
 # Firebase setup
 
-The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and the latest live arena snapshot. Socket.IO still carries the authoritative game updates to browsers at 20 updates per second; the server mirrors the latest state to RTDB five times per second.
+The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and the live arena. Authenticated Flask REST endpoints read and transactionally update the shared RTDB match at `/arena/current`; clients poll `/api/state` to advance physics and receive snapshots. This works across stateless Vercel function instances without WebSocket affinity.
 
 ## 1. Create and configure a Firebase project
 
@@ -13,7 +13,7 @@ The app uses Firebase Authentication for email/password accounts and Firebase Re
 The app writes these paths:
 
 - `/players/{uid}` — display name and Firebase server timestamps for account creation/sign-in.
-- `/arena/current` — latest lobby/game state, refreshed five times per second.
+- `/arena/current` — shared lobby and game state, transactionally updated by REST requests.
 
 The browser does not access RTDB directly. The Flask server uses the Admin SDK, so client-side database rules can deny direct access:
 
@@ -63,6 +63,6 @@ The old SQLite account table is no longer used. Its Werkzeug password hashes can
 
 ## Hosting note
 
-The authoritative match is stored in RTDB and updated by a short-lived leader lease. Vercel function instances share state through RTDB; clients poll over their WebSocket so players connected to separate instances see the same match. Vercel WebSockets close when a function reaches its configured maximum duration, and the client reconnects automatically.
+The authoritative match is stored in RTDB. Vercel function instances share the same state through Firebase transactions, and the browser uses stateless REST polling so players can connect through different instances. Players that stop polling are removed after 10 seconds. A solo player can start a test match with two bots.
 
 The website can be installed from a supported browser as a PWA. Offline mode only provides the app shell; sign-in and matches require a network connection.

@@ -16,8 +16,7 @@ from firebase_admin import auth as firebase_auth
 from firebase_admin import credentials, db
 from firebase_admin.exceptions import FirebaseError
 from dotenv import load_dotenv
-from flask import Flask, flash, get_flashed_messages, redirect, render_template, request, send_from_directory, session, url_for
-from flask_socketio import SocketIO, emit
+from flask import Flask, flash, get_flashed_messages, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from google.auth import identity_pool
 from google.auth.exceptions import DefaultCredentialsError, OAuthError
 from requests.exceptions import RequestException
@@ -30,9 +29,6 @@ app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
 app.config["SESSION_COOKIE_HTTPONLY"] = True
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = os.environ.get("COOKIE_SECURE") == "1"
-
-socketio = SocketIO(app, async_mode="threading")
-
 
 @app.before_request
 def capture_vercel_oidc_token():
@@ -257,6 +253,8 @@ def make_authenticated_response(id_token, name):
 WIDTH = 1000
 FLOOR_Y = 458
 TICK_SECONDS = 1 / 20
+MAX_TICK_SECONDS = 0.2
+INACTIVE_PLAYER_MS = 10_000
 PLATFORMS = ((265, 405, 365), (430, 570, 315), (595, 735, 365))
 PLAYER_COLORS = ("#ff6b4a", "#ffd166", "#5de2c2")
 
@@ -268,14 +266,9 @@ INITIAL_MATCH = {
     "explosions": [],
     "winner": None,
     "next_projectile_id": 1,
+    "last_tick_at": 0,
 }
 match = copy.deepcopy(INITIAL_MATCH)
-SERVER_INSTANCE_ID = secrets.token_urlsafe(18)
-socket_players = {}
-_instance_tasks_started = False
-_instance_tasks_lock = threading.Lock()
-LEASE_MS = 4000
-LEASE_CHECK_SECONDS = 1
 
 AMMUNITION = {
     "snowball": {"speed": 10, "damage": 18, "radius": 9, "life": 2.5, "cooldown": 0.6},
@@ -303,6 +296,7 @@ def public_state(state=None):
     return {
         "status": state.get("status", "waiting"),
         "winner": state.get("winner"),
+        "revision": state.get("revision", 0),
         "players": [
             {
                 "id": player["id"],
@@ -314,6 +308,7 @@ def public_state(state=None):
                 "health": player["health"],
                 "alive": player["alive"],
                 "rematch": player["rematch"],
+                "is_bot": player.get("is_bot", False),
             }
             for player in sorted(state.get("players", {}).values(), key=lambda item: item["slot"])
         ],
@@ -337,20 +332,14 @@ def mutate_match_state(operation):
             updated = copy.deepcopy(match) if changed else copy.deepcopy(current or INITIAL_MATCH)
         if changed:
             updated["updatedAt"] = int(time.time() * 1000)
+            revision = current.get("revision", 0) if isinstance(current, dict) else 0
+            updated["revision"] = int(revision) + 1
         return updated
 
     committed = match_reference().transaction(update_state)
     with match_lock:
         load_match_state(committed)
     return committed
-
-
-def start_instance_tasks():
-    global _instance_tasks_started
-    with _instance_tasks_lock:
-        if not _instance_tasks_started:
-            _instance_tasks_started = True
-            socketio.start_background_task(game_loop)
 
 
 def reset_players():
@@ -367,6 +356,7 @@ def reset_players():
             rematch=False,
             input={"left": False, "right": False, "jump": False},
             cooldown_until=0,
+            ai_ticks=0,
         )
 
 
@@ -376,6 +366,7 @@ def start_match():
     match["explosions"].clear()
     match["winner"] = None
     match["status"] = "playing"
+    match["last_tick_at"] = int(time.time() * 1000)
 
 
 def finish_match():
@@ -399,8 +390,133 @@ def explode(projectile):
                 player["alive"] = False
 
 
-def update_game():
-    scale = TICK_SECONDS * 60
+def cleanup_inactive_players(now_ms):
+    stale_ids = [
+        player_id
+        for player_id, player in match["players"].items()
+        if not player.get("is_bot")
+        and now_ms - player.get("last_seen", 0) > INACTIVE_PLAYER_MS
+    ]
+    if not stale_ids:
+        return False
+
+    for player_id in stale_ids:
+        match["players"].pop(player_id, None)
+
+    if not any(not player.get("is_bot") for player in match["players"].values()):
+        match["players"] = {
+            player_id: player
+            for player_id, player in match["players"].items()
+            if not player.get("is_bot")
+        }
+
+    match["status"] = "waiting"
+    match["winner"] = None
+    match["projectiles"].clear()
+    match["explosions"].clear()
+    reset_players()
+    return True
+
+
+def create_player(player_id, name, slot, now_ms, is_bot=False):
+    return {
+        "id": player_id,
+        "name": name,
+        "slot": slot,
+        "x": 160 + slot * 340,
+        "y": FLOOR_Y,
+        "vx": 0,
+        "vy": 0,
+        "facing": 1 if slot == 0 else -1,
+        "health": 100,
+        "alive": True,
+        "on_ground": True,
+        "rematch": False,
+        "input": {"left": False, "right": False, "jump": False},
+        "cooldown_until": 0,
+        "last_seen": now_ms,
+        "is_bot": is_bot,
+        "ai_ticks": 0,
+    }
+
+
+def add_user_to_match(user, now_ms):
+    if user["id"] in match["players"] or len(match["players"]) >= 3:
+        return False
+    occupied_slots = {player["slot"] for player in match["players"].values()}
+    slot = next(index for index in range(3) if index not in occupied_slots)
+    match["players"][user["id"]] = create_player(
+        user["id"], user["name"], slot, now_ms
+    )
+    return True
+
+
+def add_bot_to_match(slot, now_ms):
+    bot_id = f"bot-player-{slot}"
+    match["players"][bot_id] = create_player(
+        bot_id, f"Bot {slot}", slot, now_ms, is_bot=True
+    )
+
+
+def update_bot_inputs(now_seconds):
+    players = list(match["players"].values())
+    for bot in players:
+        if not bot.get("is_bot") or not bot["alive"]:
+            continue
+        opponents = [
+            player for player in players
+            if player["id"] != bot["id"] and player["alive"]
+        ]
+        human_opponents = [player for player in opponents if not player.get("is_bot")]
+        targets = human_opponents or opponents
+        if not targets:
+            bot["input"] = {"left": False, "right": False, "jump": False}
+            continue
+
+        target = min(targets, key=lambda player: abs(player["x"] - bot["x"]))
+        difference = target["x"] - bot["x"]
+        direction = 1 if difference >= 0 else -1
+        bot["facing"] = direction
+        bot["input"]["left"] = difference < -70
+        bot["input"]["right"] = difference > 70
+        bot["ai_ticks"] = bot.get("ai_ticks", 0) + 1
+        bot["input"]["jump"] = (
+            bot["on_ground"] and bot["ai_ticks"] % 70 == bot["slot"] * 9
+        )
+        if now_seconds >= bot["cooldown_until"]:
+            fire_player(bot, "snowball", now_seconds)
+
+
+def fire_player(player, kind, now_seconds=None):
+    now = time.time() if now_seconds is None else now_seconds
+    spec = AMMUNITION[kind]
+    if not player["alive"] or now < player["cooldown_until"]:
+        return False
+
+    facing = player["facing"]
+    match["projectiles"].append(
+        {
+            "id": match["next_projectile_id"],
+            "owner": player["id"],
+            "kind": kind,
+            "x": player["x"] + facing * 25,
+            "y": player["y"] - 29,
+            "vx": facing * spec["speed"],
+            "vy": -5 if kind == "bomb" else -1 if kind == "snowball" else 0,
+            "damage": spec["damage"],
+            "radius": 8 if kind == "bomb" else spec["radius"],
+            "life": spec["life"],
+            "age": 0,
+        }
+    )
+    match["next_projectile_id"] += 1
+    player["cooldown_until"] = now + spec["cooldown"]
+    return True
+
+
+def update_game(delta_seconds=TICK_SECONDS):
+    delta = max(0.001, min(delta_seconds, MAX_TICK_SECONDS))
+    scale = delta * 60
     for player in match["players"].values():
         if not player["alive"]:
             continue
@@ -439,8 +555,8 @@ def update_game():
 
     active_projectiles = []
     for projectile in match["projectiles"]:
-        projectile["age"] += TICK_SECONDS
-        projectile["life"] -= TICK_SECONDS
+        projectile["age"] += delta
+        projectile["life"] -= delta
         projectile["x"] += projectile["vx"] * scale
         projectile["y"] += projectile["vy"] * scale
         if projectile["kind"] == "bomb":
@@ -478,60 +594,11 @@ def update_game():
     match["projectiles"] = active_projectiles
 
     for explosion in match["explosions"]:
-        explosion["life"] -= TICK_SECONDS
+        explosion["life"] -= delta
     match["explosions"] = [item for item in match["explosions"] if item["life"] > 0]
 
     if len(match["players"]) == 3 and sum(player["alive"] for player in match["players"].values()) <= 1:
         finish_match()
-
-
-def renew_leader_lease():
-    now_ms = int(time.time() * 1000)
-
-    def renew(current):
-        if (
-            not isinstance(current, dict)
-            or current.get("owner") == SERVER_INSTANCE_ID
-            or current.get("expiresAt", 0) <= now_ms
-        ):
-            return {"owner": SERVER_INSTANCE_ID, "expiresAt": now_ms + LEASE_MS}
-        return current
-
-    lease = db.reference("/arena/leader", app=get_firebase_app()).transaction(renew)
-    return isinstance(lease, dict) and lease.get("owner") == SERVER_INSTANCE_ID
-
-
-def run_match_tick():
-    def tick():
-        if match["status"] != "playing":
-            return False
-        update_game()
-        return True
-
-    return mutate_match_state(tick)
-
-
-def game_loop():
-    next_lease_check = 0.0
-    next_tick = 0.0
-    is_leader = False
-
-    while True:
-        now = time.monotonic()
-        try:
-            if now >= next_lease_check:
-                is_leader = renew_leader_lease()
-                next_lease_check = now + LEASE_CHECK_SECONDS
-            if is_leader and now >= next_tick:
-                state = run_match_tick()
-                socketio.emit("game_state", public_state(state))
-                next_tick = now + TICK_SECONDS
-        except (FirebaseError, RequestException):
-            is_leader = False
-            app.logger.exception("Could not synchronize the multiplayer match with Firebase.")
-            socketio.sleep(1)
-            continue
-        socketio.sleep(0.01)
 
 
 @app.route("/")
@@ -635,184 +702,245 @@ def logout():
     return response
 
 
-@socketio.on("connect")
-def on_connect(auth=None):
-    if auth is not None and not isinstance(auth, dict):
-        return False
+def api_user():
     user = current_user()
     if user is None:
-        return False
+        return None, (jsonify({"error": "Sign in to join the arena."}), 401)
+    return user, None
 
-    connection_id = secrets.token_urlsafe(16)
 
-    def add_player():
-        if user["id"] in match["players"] or len(match["players"]) >= 3:
-            return False
+def api_mutate_match(operation):
+    try:
+        return mutate_match_state(operation), None
+    except (FirebaseConfigurationError, FirebaseError, OAuthError, RequestException):
+        app.logger.exception("Could not synchronize the arena with Firebase.")
+        return None, (jsonify({"error": "The arena is temporarily unavailable."}), 503)
 
-        occupied_slots = {player["slot"] for player in match["players"].values()}
-        slot = next(index for index in range(3) if index not in occupied_slots)
-        match["players"][user["id"]] = {
-            "id": user["id"],
-            "user_id": user["id"],
-            "connection_id": connection_id,
-            "name": user["name"],
-            "slot": slot,
-            "x": 160 + slot * 340,
-            "y": FLOOR_Y,
-            "vx": 0,
-            "vy": 0,
-            "facing": 1 if slot == 0 else -1,
-            "health": 100,
-            "alive": True,
-            "on_ground": True,
-            "rematch": False,
-            "input": {"left": False, "right": False, "jump": False},
-            "cooldown_until": 0,
-        }
-        if len(match["players"]) == 3:
+
+def api_state_response(state, user_id):
+    response = jsonify({"player_id": user_id, "state": public_state(state)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/api/join", methods=["POST"])
+def api_join():
+    user, error = api_user()
+    if error:
+        return error
+
+    data = request.get_json(silent=True)
+    if data is None:
+        if request.data:
+            return jsonify({"error": "Send a JSON request body."}), 400
+        data = {}
+    if not isinstance(data, dict) or type(data.get("bots", False)) is not bool:
+        return jsonify({"error": "Invalid join request."}), 400
+
+    start_with_bots = data.get("bots", False)
+    failure = {}
+
+    def join():
+        failure.clear()
+        now_ms = int(time.time() * 1000)
+        changed = cleanup_inactive_players(now_ms)
+        player = match["players"].get(user["id"])
+        if player is None:
+            if not add_user_to_match(user, now_ms):
+                failure["reason"] = "The arena is full."
+                return changed
+            changed = True
+        else:
+            player["last_seen"] = now_ms
+            changed = True
+
+        if start_with_bots:
+            bots = [player for player in match["players"].values() if player.get("is_bot")]
+            humans = [player for player in match["players"].values() if not player.get("is_bot")]
+            if len(bots) == 2 and len(match["players"]) == 3 and len(humans) == 1:
+                pass
+            elif (
+                match["status"] == "waiting"
+                and len(match["players"]) == 1
+                and len(humans) == 1
+                and humans[0]["id"] == user["id"]
+            ):
+                occupied_slots = {player["slot"] for player in match["players"].values()}
+                for slot in range(3):
+                    if slot not in occupied_slots:
+                        add_bot_to_match(slot, now_ms)
+                changed = True
+            else:
+                failure["reason"] = "Start a bot match while you are the only player waiting."
+                return changed
+
+        if match["status"] == "waiting" and len(match["players"]) == 3:
             start_match()
-        return True
+            changed = True
+        return changed
 
-    state = mutate_match_state(add_player)
-    player = state.get("players", {}).get(user["id"], {})
-    if player.get("connection_id") != connection_id:
-        return False
-
-    socket_players[request.sid] = {"user_id": user["id"], "connection_id": connection_id}
-    start_instance_tasks()
-    emit("joined", {"player_id": user["id"]})
-    socketio.emit("game_state", public_state(state))
-    return True
-
-
-@socketio.on("request_state")
-def on_request_state():
-    if request.sid not in socket_players:
-        return
-    state = match_reference().get()
-    if not isinstance(state, dict) or not isinstance(state.get("players"), dict):
-        state = copy.deepcopy(INITIAL_MATCH)
-    emit("game_state", public_state(state))
+    state, error = api_mutate_match(join)
+    if error:
+        return error
+    if user["id"] not in state.get("players", {}):
+        return jsonify({"error": failure.get("reason", "Could not join the arena.")}), 409
+    if failure.get("reason"):
+        return jsonify({"error": failure["reason"]}), 409
+    return api_state_response(state, user["id"])
 
 
-@socketio.on("disconnect")
-def on_disconnect(reason=None):
-    if reason:
-        app.logger.debug("Socket disconnected: %s", reason)
-    connection = socket_players.pop(request.sid, None)
-    if connection is None:
-        return
+@app.route("/api/input", methods=["POST"])
+def api_input():
+    user, error = api_user()
+    if error:
+        return error
 
-    def remove_player():
-        player = match["players"].get(connection["user_id"])
-        if player is None or player.get("connection_id") != connection["connection_id"]:
-            return False
-        match["players"].pop(connection["user_id"])
-        match["status"] = "waiting"
-        match["winner"] = None
-        match["projectiles"].clear()
-        match["explosions"].clear()
-        reset_players()
-        return True
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or any(
+        type(data.get(key)) is not bool for key in ("left", "right", "jump")
+    ):
+        return jsonify({"error": "Movement input must include boolean left, right, and jump values."}), 400
 
-    state = mutate_match_state(remove_player)
-    socketio.emit("game_state", public_state(state))
+    accepted = {"player": False}
 
-
-@socketio.on("player_input")
-def on_player_input(data):
-    connection = socket_players.get(request.sid)
-    if connection is None or not isinstance(data, dict):
-        return
-
-    def set_input():
-        player = match["players"].get(connection["user_id"])
-        if (
-            player is None
-            or player.get("connection_id") != connection["connection_id"]
-            or match["status"] != "playing"
-            or not player["alive"]
-        ):
-            return False
-        for key in ("left", "right", "jump"):
-            player["input"][key] = data.get(key) is True
-        return True
-
-    mutate_match_state(set_input)
-
-
-@socketio.on("attack")
-def on_attack(data):
-    connection = socket_players.get(request.sid)
-    kind = data.get("kind") if isinstance(data, dict) else None
-    if connection is None or kind not in AMMUNITION:
-        return
-
-    def add_projectile():
-        player = match["players"].get(connection["user_id"])
-        now = time.time()
-        if (
-            player is None
-            or player.get("connection_id") != connection["connection_id"]
-            or match["status"] != "playing"
-            or not player["alive"]
-            or now < player["cooldown_until"]
-        ):
-            return False
-
-        spec = AMMUNITION[kind]
-        facing = player["facing"]
-        match["projectiles"].append(
-            {
-                "id": match["next_projectile_id"],
-                "owner": player["id"],
-                "kind": kind,
-                "x": player["x"] + facing * 25,
-                "y": player["y"] - 29,
-                "vx": facing * spec["speed"],
-                "vy": -5 if kind == "bomb" else -1 if kind == "snowball" else 0,
-                "damage": spec["damage"],
-                "radius": 8 if kind == "bomb" else spec["radius"],
-                "life": spec["life"],
-                "age": 0,
+    def update_input():
+        accepted["player"] = False
+        changed = cleanup_inactive_players(int(time.time() * 1000))
+        player = match["players"].get(user["id"])
+        if player is None:
+            return changed
+        player["last_seen"] = int(time.time() * 1000)
+        if match["status"] == "playing" and player["alive"]:
+            player["input"] = {
+                key: data[key] for key in ("left", "right", "jump")
             }
-        )
-        match["next_projectile_id"] += 1
-        player["cooldown_until"] = now + spec["cooldown"]
+        accepted["player"] = True
         return True
 
-    mutate_match_state(add_projectile)
+    _, error = api_mutate_match(update_input)
+    if error:
+        return error
+    if not accepted["player"]:
+        return jsonify({"error": "Join the arena before sending input."}), 409
+    return jsonify({"ok": True})
 
 
-@socketio.on("rematch")
-def on_rematch():
-    connection = socket_players.get(request.sid)
-    if connection is None:
-        return
+@app.route("/api/fire", methods=["POST"])
+def api_fire():
+    user, error = api_user()
+    if error:
+        return error
+
+    data = request.get_json(silent=True)
+    kind = data.get("kind") if isinstance(data, dict) else None
+    if kind not in AMMUNITION:
+        return jsonify({"error": "Choose a valid ammo type."}), 400
+
+    result = {"player": False, "fired": False}
+
+    def fire():
+        result.update(player=False, fired=False)
+        changed = cleanup_inactive_players(int(time.time() * 1000))
+        player = match["players"].get(user["id"])
+        if player is None:
+            return changed
+        player["last_seen"] = int(time.time() * 1000)
+        result["player"] = True
+        if match["status"] == "playing":
+            result["fired"] = fire_player(player, kind)
+        return True
+
+    _, error = api_mutate_match(fire)
+    if error:
+        return error
+    if not result["player"]:
+        return jsonify({"error": "Join the arena before firing."}), 409
+    return jsonify({"ok": True, "fired": result["fired"]})
+
+
+@app.route("/api/state", methods=["GET"])
+def api_state():
+    user, error = api_user()
+    if error:
+        return error
+
+    failure = {}
+
+    def poll_state():
+        failure.clear()
+        now_ms = int(time.time() * 1000)
+        changed = cleanup_inactive_players(now_ms)
+        player = match["players"].get(user["id"])
+        if player is None:
+            if not add_user_to_match(user, now_ms):
+                failure["reason"] = "The arena is full."
+                return changed
+            player = match["players"][user["id"]]
+            changed = True
+            if match["status"] == "waiting" and len(match["players"]) == 3:
+                start_match()
+        else:
+            player["last_seen"] = now_ms
+            changed = True
+
+        if match["status"] == "playing":
+            tick_now_ms = int(time.time() * 1000)
+            last_tick_ms = match.get("last_tick_at") or tick_now_ms - int(TICK_SECONDS * 1000)
+            delta_seconds = (tick_now_ms - last_tick_ms) / 1000
+            match["last_tick_at"] = tick_now_ms
+            update_bot_inputs(tick_now_ms / 1000)
+            update_game(delta_seconds)
+            changed = True
+        return changed
+
+    state, error = api_mutate_match(poll_state)
+    if error:
+        return error
+    if user["id"] not in state.get("players", {}):
+        return jsonify({"error": failure.get("reason", "Could not join the arena.")}), 409
+    return api_state_response(state, user["id"])
+
+
+@app.route("/api/rematch", methods=["POST"])
+def api_rematch():
+    user, error = api_user()
+    if error:
+        return error
+
+    accepted = {"player": False}
 
     def set_rematch():
-        player = match["players"].get(connection["user_id"])
-        if (
-            player is None
-            or player.get("connection_id") != connection["connection_id"]
-            or match["status"] != "finished"
-        ):
-            return False
+        accepted["player"] = False
+        changed = cleanup_inactive_players(int(time.time() * 1000))
+        player = match["players"].get(user["id"])
+        if player is None:
+            return changed
+        player["last_seen"] = int(time.time() * 1000)
+        if match["status"] != "finished":
+            accepted["player"] = True
+            return True
         player["rematch"] = True
-        if len(match["players"]) == 3 and all(item["rematch"] for item in match["players"].values()):
+        for bot in match["players"].values():
+            if bot.get("is_bot"):
+                bot["rematch"] = True
+        accepted["player"] = True
+        if len(match["players"]) == 3 and all(
+            item["rematch"] for item in match["players"].values()
+        ):
             start_match()
         return True
 
-    state = mutate_match_state(set_rematch)
-    socketio.emit("game_state", public_state(state))
+    state, error = api_mutate_match(set_rematch)
+    if error:
+        return error
+    if not accepted["player"]:
+        return jsonify({"error": "Join the arena before requesting a rematch."}), 409
+    return api_state_response(state, user["id"])
 
 
 if __name__ == "__main__":
-    socketio.run(
-        app,
+    app.run(
         host="0.0.0.0",
         port=int(os.environ.get("PORT", "5000")),
         debug=os.environ.get("FLASK_DEBUG") == "1",
-        use_reloader=False,
-        allow_unsafe_werkzeug=True,
     )

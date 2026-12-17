@@ -10,6 +10,7 @@
   const rematchPanel = document.getElementById("rematch-panel");
   const rematchButton = document.getElementById("rematch-button");
   const rematchStatus = document.getElementById("rematch-status");
+  const botsButton = document.getElementById("bots-button");
   const heldKeys = new Set();
   const heldTouchControls = new Set();
   const activeTouchPointers = new Map();
@@ -17,48 +18,117 @@
   let state = { status: "waiting", players: [], projectiles: [], explosions: [] };
   let playerId = null;
   let selectedAmmo = "snowball";
-  let connected = false;
+  let joined = false;
+  let polling = false;
+  let joinInProgress = false;
+  let lastRevision = -1;
+  let pollRetryDelay = 0;
+  let actionQueue = Promise.resolve();
 
-  const socket = io({ transports: ["websocket"] });
+  const STATE_TICK_INTERVAL = 50;
+  const STATE_IDLE_POLL_INTERVAL = 1000;
 
-  socket.on("connect", () => {
-    connected = true;
-    connectionDot.classList.add("online");
-    connectionText.textContent = "Connected";
-    socket.emit("request_state");
-  });
+  async function apiRequest(path, method = "GET", body) {
+    const options = { method, cache: "no-store" };
+    if (body !== undefined) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(body);
+    }
 
-  socket.on("joined", (data) => {
+    const response = await fetch(path, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const error = new Error(data.error || "The arena request failed.");
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  }
+
+  function setConnectionStatus(online, text) {
+    connectionDot.classList.toggle("online", online);
+    connectionText.textContent = text;
+  }
+
+  function acceptState(data) {
+    const revision = Number.isFinite(data.state.revision)
+      ? data.state.revision
+      : lastRevision + 1;
+    if (revision < lastRevision) return false;
+    lastRevision = revision;
     playerId = data.player_id;
-  });
-
-  socket.on("disconnect", () => {
-    connected = false;
-    connectionDot.classList.remove("online");
-    connectionText.textContent = "Connection lost — reconnecting…";
-    message.textContent = "Reconnecting to the arena…";
-  });
-
-  socket.on("connect_error", () => {
-    connected = false;
-    connectionDot.classList.remove("online");
-    connectionText.textContent = "Could not join";
-    message.textContent = "Arena full or connection unavailable. Reload to try again.";
-  });
-
-  socket.on("game_state", (nextState) => {
-    state = nextState;
+    state = data.state;
+    joined = true;
+    pollRetryDelay = 0;
+    setConnectionStatus(true, "Connected");
     renderPlayers();
     updateMessage();
-  });
+    return true;
+  }
 
-  socket.on("notice", (data) => {
-    if (data && data.message) message.textContent = data.message;
-  });
+  function showRequestError(error, stopPolling = false) {
+    if (error.status === 401 || (stopPolling && error.status === 409)) {
+      joined = false;
+      polling = false;
+    }
+    setConnectionStatus(false, "Connection lost — retrying…");
+    message.textContent = error.message || "The arena is temporarily unavailable.";
+  }
 
-  window.setInterval(() => {
-    if (connected) socket.emit("request_state");
-  }, 150);
+  async function pollState() {
+    if (!joined) {
+      polling = false;
+      return;
+    }
+    try {
+      if (acceptState(await apiRequest("/api/state"))) pollRetryDelay = 0;
+    } catch (error) {
+      showRequestError(error, true);
+      if (joined) {
+        pollRetryDelay = Math.min(pollRetryDelay ? pollRetryDelay * 2 : 250, 4000);
+      }
+    }
+    if (joined) {
+      const humanCount = Math.max(1, state.players.filter((player) => !player.is_bot).length);
+      const interval = state.status === "playing"
+        ? STATE_TICK_INTERVAL * humanCount
+        : STATE_IDLE_POLL_INTERVAL;
+      window.setTimeout(pollState, Math.max(interval, pollRetryDelay));
+    } else {
+      polling = false;
+    }
+  }
+
+  async function joinArena(withBots = false) {
+    if (joinInProgress) return;
+    joinInProgress = true;
+    botsButton.disabled = true;
+    try {
+      acceptState(await apiRequest("/api/join", "POST", { bots: withBots }));
+      if (!polling) {
+        polling = true;
+        pollState();
+      }
+    } catch (error) {
+      showRequestError(error);
+      if (error.status !== 401 && error.status !== 409) {
+        window.setTimeout(() => joinArena(withBots), 1000);
+      }
+    } finally {
+      joinInProgress = false;
+      botsButton.disabled = false;
+    }
+  }
+
+  function enqueueAction(path, body) {
+    if (!joined) return;
+    actionQueue = actionQueue
+      .then(() => apiRequest(path, "POST", body))
+      .then((data) => {
+        if (data.state) acceptState(data);
+      })
+      .catch(showRequestError);
+  }
 
   function updateMessage() {
     const mine = state.players.find((player) => player.id === playerId);
@@ -79,6 +149,7 @@
 
     const canRematch = state.status === "finished" && state.players.length === 3;
     rematchPanel.classList.toggle("visible", canRematch);
+    botsButton.hidden = state.status !== "waiting" || state.players.length > 1;
     if (canRematch) {
       const readyCount = state.players.filter((player) => player.rematch).length;
       const isReady = mine && mine.rematch;
@@ -112,16 +183,15 @@
   }
 
   function sendInput() {
-    if (!connected) return;
-    socket.emit("player_input", {
+    enqueueAction("/api/input", {
       left: heldTouchControls.has("left") || heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
       right: heldTouchControls.has("right") || heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
       jump: heldTouchControls.has("jump") || heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
     });
   }
 
-  function throwSelectedAmmo() {
-    if (connected) socket.emit("attack", { kind: selectedAmmo });
+  function fireSelectedAmmo() {
+    enqueueAction("/api/fire", { kind: selectedAmmo });
   }
 
   function updateTouchButton(control) {
@@ -137,7 +207,7 @@
     if (!control) return;
     activeTouchPointers.delete(event.pointerId);
     if (!Array.from(activeTouchPointers.values()).includes(control)) {
-      if (control !== "attack") {
+      if (control !== "fire") {
         heldTouchControls.delete(control);
         sendInput();
       }
@@ -154,11 +224,12 @@
       activeTouchPointers.set(event.pointerId, control);
       button.setPointerCapture(event.pointerId);
       updateTouchButton(control);
-      if (control === "attack") {
-        throwSelectedAmmo();
+      if (control === "fire") {
+        fireSelectedAmmo();
       } else {
+        const alreadyHeld = heldTouchControls.has(control);
         heldTouchControls.add(control);
-        sendInput();
+        if (!alreadyHeld) sendInput();
       }
     });
     button.addEventListener("pointerup", releaseTouchPointer);
@@ -177,14 +248,15 @@
     const key = event.code;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(key)) event.preventDefault();
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space", "KeyA", "KeyD", "KeyW"].includes(key)) {
+      const alreadyHeld = heldKeys.has(key);
       heldKeys.add(key);
-      sendInput();
+      if (!alreadyHeld) sendInput();
     }
     if (event.repeat) return;
     if (key === "Digit1") setAmmo("snowball");
     if (key === "Digit2") setAmmo("bomb");
     if (key === "Digit3") setAmmo("rocket");
-    if (key === "KeyJ" || key === "Enter") throwSelectedAmmo();
+    if (key === "KeyJ" || key === "Enter") fireSelectedAmmo();
   }
 
   function keyUp(event) {
@@ -207,9 +279,12 @@
   document.querySelectorAll("[data-ammo]").forEach((button) => {
     button.addEventListener("click", () => setAmmo(button.dataset.ammo));
   });
+  botsButton.addEventListener("click", () => joinArena(true));
   rematchButton.addEventListener("click", () => {
-    if (connected) socket.emit("rematch");
+    enqueueAction("/api/rematch", {});
   });
+
+  joinArena();
 
   function roundedRect(x, y, width, height, radius) {
     ctx.beginPath();
@@ -375,7 +450,7 @@
       ctx.fillStyle = "#fff";
       ctx.font = "bold 18px Trebuchet MS, Arial";
       ctx.textAlign = "center";
-      ctx.fillText(connected ? "Waiting for rivals…" : "Connecting…", 500, 270);
+      ctx.fillText(joined ? "Waiting for rivals…" : "Connecting…", 500, 270);
     }
     requestAnimationFrame(draw);
   }
