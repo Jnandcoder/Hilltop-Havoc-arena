@@ -11,6 +11,9 @@
   const rematchButton = document.getElementById("rematch-button");
   const rematchStatus = document.getElementById("rematch-status");
   const heldKeys = new Set();
+  const heldTouchControls = new Set();
+  const activeTouchPointers = new Map();
+  const touchButtons = document.querySelectorAll("[data-touch-control]");
   let state = { status: "waiting", players: [], projectiles: [], explosions: [] };
   let playerId = null;
   let selectedAmmo = "snowball";
@@ -111,11 +114,57 @@
   function sendInput() {
     if (!connected) return;
     socket.emit("player_input", {
-      left: heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
-      right: heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
-      jump: heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
+      left: heldTouchControls.has("left") || heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
+      right: heldTouchControls.has("right") || heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
+      jump: heldTouchControls.has("jump") || heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
     });
   }
+
+  function throwSelectedAmmo() {
+    if (connected) socket.emit("attack", { kind: selectedAmmo });
+  }
+
+  function updateTouchButton(control) {
+    const pressed = Array.from(activeTouchPointers.values()).includes(control);
+    const button = Array.from(touchButtons).find((candidate) => candidate.dataset.touchControl === control);
+    if (!button) return;
+    button.classList.toggle("pressed", pressed);
+    button.setAttribute("aria-pressed", String(pressed));
+  }
+
+  function releaseTouchPointer(event) {
+    const control = activeTouchPointers.get(event.pointerId);
+    if (!control) return;
+    activeTouchPointers.delete(event.pointerId);
+    if (!Array.from(activeTouchPointers.values()).includes(control)) {
+      if (control !== "attack") {
+        heldTouchControls.delete(control);
+        sendInput();
+      }
+      updateTouchButton(control);
+    }
+  }
+
+  touchButtons.forEach((button) => {
+    const control = button.dataset.touchControl;
+    button.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      event.preventDefault();
+      if (activeTouchPointers.has(event.pointerId)) return;
+      activeTouchPointers.set(event.pointerId, control);
+      button.setPointerCapture(event.pointerId);
+      updateTouchButton(control);
+      if (control === "attack") {
+        throwSelectedAmmo();
+      } else {
+        heldTouchControls.add(control);
+        sendInput();
+      }
+    });
+    button.addEventListener("pointerup", releaseTouchPointer);
+    button.addEventListener("pointercancel", releaseTouchPointer);
+    button.addEventListener("lostpointercapture", releaseTouchPointer);
+  });
 
   function setAmmo(kind) {
     selectedAmmo = kind;
@@ -135,9 +184,7 @@
     if (key === "Digit1") setAmmo("snowball");
     if (key === "Digit2") setAmmo("bomb");
     if (key === "Digit3") setAmmo("rocket");
-    if ((key === "KeyJ" || key === "Enter") && connected) {
-      socket.emit("attack", { kind: selectedAmmo });
-    }
+    if (key === "KeyJ" || key === "Enter") throwSelectedAmmo();
   }
 
   function keyUp(event) {
@@ -148,6 +195,12 @@
   window.addEventListener("keyup", keyUp);
   window.addEventListener("blur", () => {
     heldKeys.clear();
+    heldTouchControls.clear();
+    activeTouchPointers.clear();
+    touchButtons.forEach((button) => {
+      button.classList.remove("pressed");
+      button.setAttribute("aria-pressed", "false");
+    });
     sendInput();
   });
 

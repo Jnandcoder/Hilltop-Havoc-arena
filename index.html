@@ -90,8 +90,8 @@
     .connection { display: flex; align-items: center; gap: 8px; color: #a7b3c8; font-size: 13px; }
     .dot { width: 9px; height: 9px; border-radius: 50%; background: #d2a23a; }
     .dot.online { background: #57d69a; box-shadow: 0 0 12px #57d69a; }
-    .arena-wrap { position: relative; overflow: hidden; border: 1px solid #34435d; border-radius: 14px; background: #b8e4ed; }
-    #arena { display: block; width: 100%; height: auto; aspect-ratio: 1000 / 540; }
+    .arena-wrap { position: relative; overflow: hidden; border: 1px solid #34435d; border-radius: 14px; background: #b8e4ed; touch-action: none; }
+    #arena { display: block; width: 100%; max-width: 100%; height: auto; aspect-ratio: 1000 / 540; }
     .arena-message {
       position: absolute;
       top: 14px;
@@ -120,10 +120,11 @@
     .ammo { display: flex; flex-wrap: wrap; gap: 8px; }
     .ammo button { padding: 8px 11px; border: 1px solid #3c4a63; border-radius: 8px; color: #c8d1df; background: #19253a; font-size: 12px; }
     .ammo button.selected { border-color: #b49aff; color: #fff; background: #443760; }
+    .touch-controls { display: none; }
     .rematch { display: none; margin: 14px 0 0; text-align: center; }
     .rematch.visible { display: block; }
     .footer { margin-top: 18px; color: #7f8da4; font-size: 12px; text-align: center; }
-    @media (max-width: 640px) {
+    @media (max-width: 640px), (pointer: coarse) {
       .page { width: min(100% - 20px, 1120px); padding: 20px 0; }
       .auth-panel { padding: 24px 20px; }
       .lobby { align-items: flex-start; flex-direction: column; padding: 18px; }
@@ -133,6 +134,34 @@
       .players { gap: 6px; }
       .player-card { padding: 9px; }
       .help { font-size: 12px; }
+      .touch-controls {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 8px;
+        margin-top: 10px;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .touch-controls button {
+        display: flex;
+        min-width: 0;
+        min-height: 60px;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        padding: 6px 3px;
+        border: 1px solid #43516a;
+        border-radius: 10px;
+        color: #f7f5ef;
+        background: #202c41;
+        font-size: 12px;
+        font-weight: 800;
+        touch-action: none;
+      }
+      .touch-controls button .touch-icon { color: #b49aff; font-size: 18px; line-height: 1; }
+      .touch-controls button.pressed { border-color: #b49aff; background: #443760; transform: scale(.97); }
     }
   </style>
 </head>
@@ -198,6 +227,20 @@
       <div class="arena-wrap">
         <canvas id="arena" width="1000" height="540" aria-label="Three-player cartoon projectile arena"></canvas>
         <div class="arena-message" id="arena-message">Joining the arena…</div>
+      </div>
+      <div class="touch-controls" aria-label="Touch game controls">
+        <button type="button" data-touch-control="left" aria-label="Move left" aria-pressed="false">
+          <span class="touch-icon" aria-hidden="true">←</span><span>Left</span>
+        </button>
+        <button type="button" data-touch-control="right" aria-label="Move right" aria-pressed="false">
+          <span class="touch-icon" aria-hidden="true">→</span><span>Right</span>
+        </button>
+        <button type="button" data-touch-control="jump" aria-label="Jump" aria-pressed="false">
+          <span class="touch-icon" aria-hidden="true">↑</span><span>Jump</span>
+        </button>
+        <button type="button" data-touch-control="attack" aria-label="Aim and throw selected ammo" aria-pressed="false">
+          <span class="touch-icon" aria-hidden="true">●</span><span>Aim / Throw</span>
+        </button>
       </div>
       <div class="players" id="players"></div>
       <div class="help">
