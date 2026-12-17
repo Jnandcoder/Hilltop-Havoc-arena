@@ -225,12 +225,56 @@ class OnlineArenaTests(unittest.TestCase):
                 "GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID": "vercel-provider",
             },
         ):
-            credentials = game.create_vercel_credentials()
+            credentials_instance = SimpleNamespace(
+                _audience=(
+                    "//iam.googleapis.com/projects/123456789/locations/global/"
+                    "workloadIdentityPools/vercel-pool/providers/vercel-provider"
+                ),
+                _credential_source={"format": {"type": "text"}},
+            )
+            with patch.object(
+                game.identity_pool,
+                "Credentials",
+                return_value=credentials_instance,
+            ) as credentials_factory:
+                credentials = game.create_vercel_credentials()
         self.assertIn(
             "workloadIdentityPools/vercel-pool/providers/vercel-provider",
             credentials._audience,
         )
         self.assertEqual(credentials._credential_source["format"]["type"], "text")
+        self.assertEqual(
+            credentials_factory.call_args.kwargs["scopes"],
+            [
+                "https://www.googleapis.com/auth/cloud-platform",
+                "https://www.googleapis.com/auth/firebase.database",
+                "https://www.googleapis.com/auth/userinfo.email",
+            ],
+        )
+
+    def test_firebase_app_normalizes_database_url_trailing_slash(self):
+        self.firebase_patch.stop()
+        firebase_app = object()
+        with patch.object(game, "_firebase_app", None):
+            with patch.object(game, "FIREBASE_DATABASE_URL", "https://example.firebaseio.com/"):
+                with patch.object(game, "firebase_configured", return_value=True):
+                    with patch.dict(os.environ, {"VERCEL": "1"}):
+                        with patch.object(
+                            game,
+                            "create_vercel_credentials",
+                            return_value=object(),
+                        ):
+                            with patch.object(
+                                game.firebase_admin,
+                                "initialize_app",
+                                return_value=firebase_app,
+                            ) as initialize_app:
+                                self.assertIs(game.get_firebase_app(), firebase_app)
+
+        self.assertEqual(
+            initialize_app.call_args.args[1]["databaseURL"],
+            "https://example.firebaseio.com",
+        )
 
     def test_vercel_oidc_exchange_error_shows_provider_setup_guidance(self):
         with patch.object(game, "get_firebase_app", side_effect=game.OAuthError("issuer mismatch")):

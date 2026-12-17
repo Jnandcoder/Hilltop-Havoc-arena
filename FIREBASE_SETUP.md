@@ -6,7 +6,7 @@ The app uses Firebase Authentication for email/password accounts and Firebase Re
 
 1. In Firebase Console, create or select a project.
 2. Enable **Authentication → Sign-in method → Email/Password**. The project currently returns `CONFIGURATION_NOT_FOUND` for Firebase Authentication until this provider is enabled.
-3. Create a **Realtime Database** and copy its database URL.
+3. Create a **Realtime Database** and copy its database URL. The app removes trailing slashes from `FIREBASE_DATABASE_URL` when initializing the Admin SDK.
 4. Copy the project ID and Web API key from **Project settings → General**.
 5. Create a service-account key from **Project settings → Service accounts**. Save the JSON file outside this repository. Do not commit or send that file.
 
