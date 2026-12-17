@@ -116,7 +116,11 @@ def create_vercel_credentials():
             "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
             f"{service_account}:generateAccessToken"
         ),
-        scopes=["https://www.googleapis.com/auth/cloud-platform"],
+        scopes=[
+            "https://www.googleapis.com/auth/firebase.database",
+            "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/cloud-platform",
+        ],
     )
 
 

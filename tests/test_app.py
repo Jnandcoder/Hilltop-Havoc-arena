@@ -231,6 +231,14 @@ class OnlineArenaTests(unittest.TestCase):
             credentials._audience,
         )
         self.assertEqual(credentials._credential_source["format"]["type"], "text")
+        self.assertEqual(
+            credentials._scopes,
+            [
+                "https://www.googleapis.com/auth/firebase.database",
+                "https://www.googleapis.com/auth/userinfo.email",
+                "https://www.googleapis.com/auth/cloud-platform",
+            ],
+        )
 
     def test_vercel_oidc_exchange_error_shows_provider_setup_guidance(self):
         with patch.object(game, "get_firebase_app", side_effect=game.OAuthError("issuer mismatch")):
