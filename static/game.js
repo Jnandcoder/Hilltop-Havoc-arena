@@ -26,6 +26,7 @@
   let lastRevision = -1;
   let nextSyncAt = 0;
   let syncRetryDelay = 0;
+  let localBotMatch = false;
   let localProjectileId = 0;
   let pendingFireKinds = [];
   let handledFireRequestIds = new Set();
@@ -98,6 +99,7 @@
       left: heldTouchControls.has("left") || heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
       right: heldTouchControls.has("right") || heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
       jump: heldTouchControls.has("jump") || heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
+      fire: heldTouchControls.has("fire") || heldKeys.has("KeyJ") || heldKeys.has("Enter"),
     };
   }
 
@@ -179,6 +181,7 @@
   }
 
   async function syncState() {
+    if (localBotMatch) return;
     if (!joined || syncInProgress || performance.now() < nextSyncAt) return;
     syncInProgress = true;
     const fire = pendingFireKinds.shift();
@@ -202,6 +205,10 @@
   }
 
   async function joinArena(withBots = false) {
+    if (withBots) {
+      startLocalBotMatch();
+      return;
+    }
     if (joinInProgress) return;
     joinInProgress = true;
     botsButton.disabled = true;
@@ -217,6 +224,90 @@
       joinInProgress = false;
       botsButton.disabled = false;
     }
+  }
+
+  function startLocalBotMatch() {
+    if (syncTimer !== null) {
+      window.clearInterval(syncTimer);
+      syncTimer = null;
+    }
+    localBotMatch = true;
+    joined = true;
+    joinInProgress = false;
+    syncInProgress = false;
+    isHost = true;
+    playerId = "local-player";
+    handledFireRequestIds = new Set();
+    pendingFireKinds = [];
+    state = {
+      status: "playing",
+      winner: null,
+      host_id: playerId,
+      revision: 0,
+      next_projectile_id: 1,
+      players: [
+        {
+          id: "local-player",
+          name: "You",
+          slot: 0,
+          x: 160,
+          y: FLOOR_Y,
+          vx: 0,
+          vy: 0,
+          facing: 1,
+          health: 100,
+          alive: true,
+          on_ground: true,
+          rematch: false,
+          is_bot: false,
+          input: currentInput(),
+          cooldown_until: 0,
+          ai_ticks: 0,
+        },
+        {
+          id: "bot-player-1",
+          name: "Bot 1",
+          slot: 1,
+          x: 500,
+          y: FLOOR_Y,
+          vx: 0,
+          vy: 0,
+          facing: -1,
+          health: 100,
+          alive: true,
+          on_ground: true,
+          rematch: false,
+          is_bot: true,
+          input: { left: false, right: false, jump: false, fire: false },
+          cooldown_until: 0,
+          ai_ticks: 0,
+        },
+        {
+          id: "bot-player-2",
+          name: "Bot 2",
+          slot: 2,
+          x: 840,
+          y: FLOOR_Y,
+          vx: 0,
+          vy: 0,
+          facing: -1,
+          health: 100,
+          alive: true,
+          on_ground: true,
+          rematch: false,
+          is_bot: true,
+          input: { left: false, right: false, jump: false, fire: false },
+          cooldown_until: 0,
+          ai_ticks: 0,
+        },
+      ],
+      projectiles: [],
+      explosions: [],
+    };
+    botsButton.disabled = false;
+    setConnectionStatus(true, "Local bot match");
+    renderPlayers();
+    updateMessage();
   }
 
   function enqueueAction(path, body) {
@@ -354,6 +445,11 @@
     const now = Date.now() / 1000;
     if (isHost) updateBotInputs(now);
 
+    const mine = state.players.find((player) => player.id === playerId);
+    if (mine && mine.alive && mine.input?.fire) {
+      if (firePlayer(mine, selectedAmmo)) pendingFireKinds.push(selectedAmmo);
+    }
+
     state.players.forEach((player) => {
       if (!player.alive) return;
       const oldY = player.y;
@@ -471,10 +567,8 @@
     if (!control) return;
     activeTouchPointers.delete(event.pointerId);
     if (!Array.from(activeTouchPointers.values()).includes(control)) {
-      if (control !== "fire") {
-        heldTouchControls.delete(control);
-        sendInput();
-      }
+      heldTouchControls.delete(control);
+      sendInput();
       updateTouchButton(control);
     }
   }
@@ -489,6 +583,8 @@
       button.setPointerCapture(event.pointerId);
       updateTouchButton(control);
       if (control === "fire") {
+        heldTouchControls.add(control);
+        sendInput();
         fireSelectedAmmo();
       } else {
         const alreadyHeld = heldTouchControls.has(control);
@@ -511,7 +607,7 @@
   function keyDown(event) {
     const key = event.code;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(key)) event.preventDefault();
-    if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space", "KeyA", "KeyD", "KeyW"].includes(key)) {
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space", "KeyA", "KeyD", "KeyW", "KeyJ", "Enter"].includes(key)) {
       const alreadyHeld = heldKeys.has(key);
       heldKeys.add(key);
       if (!alreadyHeld) sendInput();
@@ -545,7 +641,11 @@
   });
   botsButton.addEventListener("click", () => joinArena(true));
   rematchButton.addEventListener("click", () => {
-    enqueueAction("/api/rematch", {});
+    if (localBotMatch) {
+      startLocalBotMatch();
+    } else {
+      enqueueAction("/api/rematch", {});
+    }
   });
 
   joinArena();
