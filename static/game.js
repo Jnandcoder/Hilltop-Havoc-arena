@@ -32,54 +32,65 @@
     bomb: { speed: 6, damage: 38, radius: 85, life: 1.25, cooldown: 1 },
     rocket: { speed: 13, damage: 28, radius: 7, life: 1.5, cooldown: 0.85 },
   };
+  const previewPlayers = [
+    makeLocalPlayer("preview-human", "You", 0, 160, false),
+    makeLocalPlayer("preview-bot-1", "Bot 1", 1, 500, true),
+    makeLocalPlayer("preview-bot-2", "Bot 2", 2, 840, true),
+  ];
 
-  const socket = io({ transports: ["websocket"] });
+  const socket = typeof io === "function" ? io({ transports: ["websocket"] }) : null;
 
-  socket.on("connect", () => {
-    connected = true;
-    connectionDot.classList.add("online");
-    connectionText.textContent = "Connected";
-    socket.emit("request_state");
-  });
+  if (socket) {
+    socket.on("connect", () => {
+      connected = true;
+      connectionDot.classList.add("online");
+      connectionText.textContent = "Connected";
+      socket.emit("request_state");
+    });
 
-  socket.on("joined", (data) => {
-    playerId = data.player_id;
-  });
+    socket.on("joined", (data) => {
+      playerId = data.player_id;
+    });
 
-  socket.on("disconnect", () => {
-    connected = false;
-    connectionDot.classList.remove("online");
-    if (mode === "bots") {
-      connectionText.textContent = "Local practice";
-    } else {
-      connectionText.textContent = "Connection lost — reconnecting…";
-      message.textContent = "Reconnecting to the arena…";
-    }
-  });
+    socket.on("disconnect", () => {
+      connected = false;
+      connectionDot.classList.remove("online");
+      if (mode === "bots") {
+        connectionText.textContent = "Local practice";
+      } else {
+        connectionText.textContent = "Connection lost — reconnecting…";
+        message.textContent = "Reconnecting to the arena…";
+      }
+    });
 
-  socket.on("connect_error", () => {
-    connected = false;
-    connectionDot.classList.remove("online");
-    connectionText.textContent = "Could not join";
-    if (mode === "online") message.textContent = "Arena full or connection unavailable. Try again shortly.";
-  });
+    socket.on("connect_error", () => {
+      connected = false;
+      connectionDot.classList.remove("online");
+      connectionText.textContent = "Could not join";
+      if (mode === "online") {
+        message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+      }
+    });
 
-  socket.on("game_state", (nextState) => {
-    onlineState = nextState;
-    if (mode === "online") {
-      state = nextState;
-      renderPlayers();
-      updateMessage();
-    }
-  });
+    socket.on("game_state", (nextState) => {
+      onlineState = nextState;
+      if (mode === "online") {
+        state = nextState;
+        renderPlayers();
+        updateMessage();
+      }
+    });
 
-  socket.on("notice", (data) => {
-    if (data && data.message) message.textContent = data.message;
-  });
+    socket.on("notice", (data) => {
+      if (data && data.message) message.textContent = data.message;
+    });
 
-  window.setInterval(() => {
-    if (connected) socket.emit("request_state");
-  }, 150);
+    window.setInterval(() => {
+      if (connected && mode === "online") socket.emit("request_state");
+    }, 150);
+  } else {
+    connectionText.textContent = "Offline practice available";
+  }
 
   function updateMessage() {
     const mine = state.players.find((player) => player.id === playerId);
@@ -159,7 +170,7 @@
       if (localHuman) localHuman.input = input;
       return;
     }
-    if (!connected) return;
+    if (!connected || !socket) return;
     socket.emit("player_input", input);
   }
 
@@ -184,7 +195,7 @@
     if (key === "KeyJ" || key === "Enter") {
       if (mode === "bots") {
         if (localHuman) fireLocalProjectile(localHuman, selectedAmmo);
-      } else if (connected) {
+      } else if (connected && socket) {
         socket.emit("attack", { kind: selectedAmmo });
       }
     }
@@ -206,6 +217,11 @@
   });
   botMatchButton.addEventListener("click", () => {
     if (mode === "bots") {
+      if (!socket) {
+        connectionText.textContent = "Online arena unavailable";
+        message.textContent = "Practice is available offline. Refresh when online play is available.";
+        return;
+      }
       mode = "online";
       localHuman = null;
       state = { status: "waiting", players: [], projectiles: [], explosions: [] };
@@ -219,12 +235,12 @@
     startLocalBotMatch();
   });
   startMatchButton.addEventListener("click", () => {
-    if (connected && mode === "online") socket.emit("start_match");
+    if (connected && socket && mode === "online") socket.emit("start_match");
   });
   rematchButton.addEventListener("click", () => {
     if (mode === "bots") {
       startLocalBotMatch();
-    } else if (connected) {
+    } else if (connected && socket) {
       socket.emit("rematch");
     }
   });
@@ -253,7 +269,6 @@
 
   function startLocalBotMatch() {
     mode = "bots";
-    socket.disconnect();
     connectionDot.classList.remove("online");
     connectionText.textContent = "Local practice";
     localTime = 0;
@@ -274,6 +289,7 @@
     botMatchButton.textContent = "Return to Online Arena";
     renderPlayers();
     updateMessage();
+    if (socket) socket.disconnect();
   }
 
   function nearestOpponent(player) {
@@ -629,7 +645,10 @@
     drawBackground();
     drawExplosions();
     state.projectiles.forEach(drawProjectile);
-    state.players.forEach(drawPlayer);
+    const playersToDraw = mode === "online" && state.players.length === 0
+      ? previewPlayers
+      : state.players;
+    playersToDraw.forEach(drawPlayer);
     if (state.status === "waiting" && state.players.length === 0) {
       ctx.fillStyle = "rgba(31,49,73,.72)";
       roundedRect(390, 236, 220, 54, 15);
@@ -641,5 +660,5 @@
     requestAnimationFrame(draw);
   }
 
-  requestAnimationFrame(draw);
+  draw();
 })();
