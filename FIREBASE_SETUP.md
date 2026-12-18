@@ -1,6 +1,6 @@
 # Firebase setup
 
-The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and the live arena. Authenticated Flask REST endpoints read and transactionally update the shared RTDB match at `/arena/current`; clients poll `/api/state` to advance physics and receive snapshots. This works across stateless Vercel function instances without WebSocket affinity.
+The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and matches. The shared online arena uses `/arena/current`; private rooms are stored independently at `/rooms/{roomCode}` and are updated through authenticated HTTP polling at `/api/room/{roomCode}`. Private rooms do not rely on WebSocket affinity, so they work across stateless Vercel function instances.
 
 ## 1. Create and configure a Firebase project
 
@@ -14,6 +14,7 @@ The app writes these paths:
 
 - `/players/{uid}` — display name and Firebase server timestamps for account creation/sign-in.
 - `/arena/current` — shared lobby and game state, transactionally updated by REST requests.
+- `/rooms/{roomCode}` — private room state for an invite-only match; room codes are five characters.
 
 The browser does not access RTDB directly. The Flask server uses the Admin SDK, so client-side database rules can deny direct access:
 

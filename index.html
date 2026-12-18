@@ -81,6 +81,7 @@
     .lobby { padding: 20px 24px; display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 16px; }
     .lobby h2 { margin: 0 0 5px; font-size: 18px; }
     .lobby p { margin: 0; }
+    .lobby-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .account { display: flex; align-items: center; gap: 14px; }
     .account strong { color: #b49aff; }
     .logout { border: 1px solid #42516a; border-radius: 9px; color: #d7deeb; background: transparent; padding: 9px 12px; }
@@ -114,23 +115,60 @@
     }
     .touch-controls { display: none; }
     .touch-controls:not([hidden]) {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
-      margin-top: 12px;
-    }
-    .touch-controls button {
-      min-height: 48px;
-      border: 1px solid #43516a;
-      border-radius: 10px;
-      color: #f0eef8;
-      background: #202c41;
-      font-weight: 800;
+      display: flex;
+      position: absolute;
+      inset: auto 12px 12px;
+      align-items: end;
+      justify-content: space-between;
+      pointer-events: none;
       touch-action: none;
       user-select: none;
       -webkit-user-select: none;
     }
-    .touch-controls button:active { border-color: #b49aff; background: #443760; }
+    .joystick {
+      position: relative;
+      width: clamp(112px, 30vw, 150px);
+      aspect-ratio: 1;
+      border: 2px solid rgba(255,255,255,.55);
+      border-radius: 50%;
+      background: rgba(22,32,51,.42);
+      box-shadow: inset 0 0 20px rgba(0,0,0,.2);
+      pointer-events: auto;
+      touch-action: none;
+    }
+    .joystick-knob {
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 42%;
+      height: 42%;
+      border: 2px solid rgba(255,255,255,.8);
+      border-radius: 50%;
+      background: rgba(180,154,255,.9);
+      box-shadow: 0 3px 10px rgba(0,0,0,.3);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .action-cluster { display: grid; grid-template-columns: repeat(2, 60px); grid-template-rows: 60px 48px; align-items: end; gap: 8px; pointer-events: auto; }
+    .touch-controls button {
+      min-width: 48px;
+      min-height: 48px;
+      border: 1px solid #d5c8ff;
+      border-radius: 50%;
+      color: #f0eef8;
+      background: rgba(32,44,65,.88);
+      font-size: 12px;
+      font-weight: 900;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      box-shadow: 0 4px 12px rgba(0,0,0,.28);
+    }
+    .touch-controls [data-control="fire"] { grid-row: 1; grid-column: 2; width: 68px; height: 68px; color: #211533; background: #c1a8ff; font-size: 15px; }
+    .touch-controls [data-control="jump"] { grid-row: 1; grid-column: 1; }
+    .touch-controls [data-control="ammo"] { grid-row: 2; grid-column: 2; }
+    .touch-controls button:active { border-color: #fff; background: #654c91; }
+    .touch-controls .control-label { display: block; font-size: 9px; font-weight: 600; opacity: .8; }
     .players { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
     .player-card { min-width: 0; padding: 12px; border: 1px solid #2e3c56; border-radius: 12px; background: #141f32; }
     .player-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 800; }
@@ -142,6 +180,17 @@
     .ammo { display: flex; flex-wrap: wrap; gap: 8px; }
     .ammo button { padding: 8px 11px; border: 1px solid #3c4a63; border-radius: 8px; color: #c8d1df; background: #19253a; font-size: 12px; }
     .ammo button.selected { border-color: #b49aff; color: #fff; background: #443760; }
+    .mute-toggle { border: 1px solid #3c4a63; border-radius: 8px; color: #c8d1df; background: #19253a; padding: 8px 11px; }
+    .modal-backdrop { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; padding: 18px; background: rgba(6,10,19,.78); }
+    .room-card { width: min(440px, 100%); padding: 24px; text-align: center; }
+    .room-card h2 { margin: 0 0 8px; }
+    .room-code { margin: 12px 0; color: #c1a8ff; font-size: 30px; font-weight: 900; letter-spacing: .18em; }
+    #room-qr { display: grid; place-items: center; width: 190px; height: 190px; margin: 16px auto; border: 8px solid white; border-radius: 8px; background: white; }
+    #room-qr img, #room-qr canvas { display: block; width: 174px; height: 174px; }
+    .room-actions { display: grid; gap: 9px; }
+    .room-join { display: flex; gap: 8px; margin-top: 18px; }
+    .room-join input { min-width: 0; flex: 1; padding: 10px; border: 1px solid #43516a; border-radius: 8px; color: white; background: #121b2c; text-transform: uppercase; }
+    [hidden] { display: none !important; }
     .rematch { display: none; margin: 14px 0 0; text-align: center; }
     .rematch.visible { display: block; }
     .rematch .secondary { padding: 14px 28px; color: #fff; background: #7653bd; font-size: 16px; }
@@ -150,6 +199,7 @@
       .page { width: min(100% - 20px, 1120px); padding: 20px 0; }
       .auth-panel { padding: 24px 20px; }
       .lobby { align-items: flex-start; flex-direction: column; padding: 18px; }
+      .lobby-actions { width: 100%; }
       .account { width: 100%; justify-content: space-between; }
       .game-panel { padding: 10px; }
       .game-heading { align-items: flex-start; flex-direction: column; }
@@ -157,11 +207,15 @@
       .players { gap: 6px; }
       .player-card { padding: 9px; }
       .help { font-size: 12px; }
+      .keyboard-help { display: none; }
+      .arena-wrap { overflow: visible; }
+      #arena { border-radius: 14px; }
+      .touch-controls:not([hidden]) { inset: auto 8px 8px; }
     }
   </style>
 </head>
 <body>
-  <main class="page">
+  <main class="page" data-player-name="{{ user['name'] if user else '' }}">
     <header class="brand">
       <div class="brand-icon" aria-hidden="true">⛰️</div>
       <div>
@@ -207,6 +261,14 @@
         <h2>Three players. One hill. Lots of flying stuff.</h2>
         <p class="muted">Start an online match with two players, or invite a third before the round begins.</p>
       </div>
+      <div class="lobby-actions">
+        <button class="secondary" id="create-room-button" type="button">Create Private Room</button>
+        <button class="secondary" id="show-join-room-button" type="button">Join Room</button>
+        <form class="room-join" id="join-room-form" hidden>
+          <input id="join-room-code" aria-label="Room code" placeholder="ROOM CODE" maxlength="6" pattern="[A-Za-z0-9]{4,6}" required>
+          <button class="secondary" type="submit">Join</button>
+        </form>
+      </div>
       <div class="account">
         <span>Playing as <strong>{{ user["name"] }}</strong></span>
         <form action="{{ url_for('logout') }}" method="post">
@@ -220,23 +282,28 @@
         <div class="arena-tools">
           <button class="secondary" id="start-match-button" type="button">Join Online Arena</button>
           <button class="secondary" id="bot-match-button" type="button">Practice vs Bots</button>
+          <button class="mute-toggle" id="mute-toggle" type="button" aria-pressed="false" aria-label="Mute sounds">🔊 Sound</button>
           <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Online arena connects when requested</span></div>
         </div>
       </div>
       <div class="arena-wrap">
         <canvas id="arena" width="1000" height="540" aria-label="Online or bot cartoon projectile arena"></canvas>
         <div class="arena-message" id="arena-message">Arena preview ready · practice works offline.</div>
-      </div>
-      <div class="touch-controls" id="touch-controls" hidden aria-label="Touch game controls">
-        <button type="button" data-control="left" aria-label="Move left">Left</button>
-        <button type="button" data-control="right" aria-label="Move right">Right</button>
-        <button type="button" data-control="jump" aria-label="Jump">Jump</button>
-        <button type="button" data-control="fire" aria-label="Fire">Fire</button>
+        <div class="touch-controls" id="touch-controls" hidden aria-label="Touch game controls">
+          <div class="joystick" id="joystick" role="application" aria-label="Move with joystick">
+            <div class="joystick-knob" id="joystick-knob"></div>
+          </div>
+          <div class="action-cluster">
+            <button type="button" data-control="jump" aria-label="Jump">↑<span class="control-label">JUMP</span></button>
+            <button type="button" data-control="fire" aria-label="Fire or hit">FIRE</button>
+            <button type="button" data-control="ammo" aria-label="Change ammunition">AMMO</button>
+          </div>
+        </div>
       </div>
       <div class="players" id="players"></div>
       <div class="help">
         <div>
-          Move <span class="key">A</span> <span class="key">D</span> · Jump <span class="key">Space</span> · Throw <span class="key">J</span> · Change ammo <span class="key">1</span> <span class="key">2</span> <span class="key">3</span>
+          <span class="keyboard-help">Move <span class="key">A</span>/<span class="key">D</span> or <span class="key">←</span>/<span class="key">→</span> · Jump <span class="key">W</span>/<span class="key">Space</span> · Fire <span class="key">F</span>/<span class="key">J</span>/<span class="key">Enter</span>/click · Ammo <span class="key">1–3</span>/<span class="key">Q</span>/<span class="key">E</span></span>
         </div>
         <div class="ammo" aria-label="Choose ammunition">
           <button type="button" data-ammo="snowball" class="selected">1 · Snowball</button>
@@ -250,11 +317,29 @@
       </div>
     </section>
     <p class="footer">Online matches support two or three players. Sign-in is handled by Firebase Authentication.</p>
+    <div class="modal-backdrop" id="room-modal" hidden>
+      <section class="panel room-card" role="dialog" aria-modal="true" aria-labelledby="room-title">
+        <h2 id="room-title">Private Room</h2>
+        <p class="muted" id="room-description">Share this invite with your friends.</p>
+        <div class="room-code" id="room-code"></div>
+        <div id="room-qr" role="img" aria-label="QR code for the private room invite"></div>
+        <div class="room-actions">
+          <button class="primary" id="copy-invite-button" type="button">Copy Invite Link</button>
+          <button class="secondary" id="share-invite-button" type="button">Share Invite</button>
+          <button class="secondary" id="close-room-button" type="button">Close</button>
+        </div>
+      </section>
+    </div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
     <script src="{{ url_for('static', filename='game.js') }}" data-socket-client-src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
     {% endif %}
   </main>
   {% if not user %}
   <script>
+    const invitedRoom = new URLSearchParams(location.search).get("room");
+    if (invitedRoom && /^[A-Za-z0-9]{4,6}$/.test(invitedRoom)) {
+      sessionStorage.setItem("hilltop-havoc-room", invitedRoom);
+    }
     const loginTab = document.getElementById("login-tab");
     const signupTab = document.getElementById("signup-tab");
     const mode = document.getElementById("auth-mode");

@@ -344,6 +344,50 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertEqual(committed["winner"], "Shared state")
         self.assertEqual(self.firebase_data["/arena/current"]["winner"], "Shared state")
 
+    def test_private_rooms_are_created_joined_and_played_through_http(self):
+        creator = self.create_account(0)
+        guest = self.create_account(1)
+
+        created = creator.post("/api/rooms")
+        self.assertEqual(created.status_code, 200)
+        payload = created.get_json()
+        room_code = payload["room_code"]
+        room_path = f"/rooms/{room_code}"
+        self.assertEqual(len(room_code), 5)
+        self.assertEqual(len(payload["state"]["players"]), 1)
+        self.assertIn(room_path, self.firebase_data)
+
+        joined = guest.post(
+            f"/api/room/{room_code.lower()}",
+            json={"action": "join"},
+        )
+        self.assertEqual(joined.status_code, 200)
+        self.assertEqual(len(joined.get_json()["state"]["players"]), 2)
+
+        started = creator.post(f"/api/room/{room_code}", json={"action": "start"})
+        self.assertEqual(started.get_json()["state"]["status"], "playing")
+        attacked = creator.post(
+            f"/api/room/{room_code}",
+            json={"action": "attack", "kind": "bomb"},
+        )
+        self.assertEqual(attacked.status_code, 200)
+        self.assertEqual(self.firebase_data[room_path]["projectiles"][0]["kind"], "bomb")
+
+    def test_private_room_actions_require_auth_and_room_membership(self):
+        anonymous = game.app.test_client()
+        self.assertEqual(
+            anonymous.post("/api/room/ABCD", json={"action": "join"}).status_code,
+            401,
+        )
+        creator = self.create_account(0)
+        outsider = self.create_account(1)
+        created = creator.post("/api/rooms").get_json()
+        response = outsider.post(
+            f"/api/room/{created['room_code']}",
+            json={"action": "state"},
+        )
+        self.assertEqual(response.status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()
