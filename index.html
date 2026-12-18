@@ -112,6 +112,25 @@
       font-weight: 800;
       box-shadow: 0 4px 18px rgba(30, 55, 74, .15);
     }
+    .touch-controls { display: none; }
+    .touch-controls:not([hidden]) {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .touch-controls button {
+      min-height: 48px;
+      border: 1px solid #43516a;
+      border-radius: 10px;
+      color: #f0eef8;
+      background: #202c41;
+      font-weight: 800;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    .touch-controls button:active { border-color: #b49aff; background: #443760; }
     .players { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
     .player-card { min-width: 0; padding: 12px; border: 1px solid #2e3c56; border-radius: 12px; background: #141f32; }
     .player-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 800; }
@@ -199,14 +218,20 @@
       <div class="game-heading">
         <h2>THE HILLTOP ARENA</h2>
         <div class="arena-tools">
-          <button class="secondary" id="start-match-button" type="button" hidden>Start Match Now</button>
+          <button class="secondary" id="start-match-button" type="button">Join Online Arena</button>
           <button class="secondary" id="bot-match-button" type="button">Practice vs Bots</button>
-          <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Connecting to arena…</span></div>
+          <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Online arena connects when requested</span></div>
         </div>
       </div>
       <div class="arena-wrap">
         <canvas id="arena" width="1000" height="540" aria-label="Online or bot cartoon projectile arena"></canvas>
         <div class="arena-message" id="arena-message">Arena preview ready · practice works offline.</div>
+      </div>
+      <div class="touch-controls" id="touch-controls" hidden aria-label="Touch game controls">
+        <button type="button" data-control="left" aria-label="Move left">Left</button>
+        <button type="button" data-control="right" aria-label="Move right">Right</button>
+        <button type="button" data-control="jump" aria-label="Jump">Jump</button>
+        <button type="button" data-control="fire" aria-label="Fire">Fire</button>
       </div>
       <div class="players" id="players"></div>
       <div class="help">
@@ -225,8 +250,7 @@
       </div>
     </section>
     <p class="footer">Online matches support two or three players. Sign-in is handled by Firebase Authentication.</p>
-    <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
-    <script src="{{ url_for('static', filename='game.js') }}"></script>
+    <script src="{{ url_for('static', filename='game.js') }}" data-socket-client-src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
     {% endif %}
   </main>
   {% if not user %}

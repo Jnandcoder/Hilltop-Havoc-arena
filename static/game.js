@@ -12,6 +12,8 @@
   const rematchStatus = document.getElementById("rematch-status");
   const botMatchButton = document.getElementById("bot-match-button");
   const startMatchButton = document.getElementById("start-match-button");
+  const touchControls = document.getElementById("touch-controls");
+  const socketClientScript = document.currentScript && document.currentScript.dataset.socketClientSrc;
   const heldKeys = new Set();
   let state = { status: "waiting", players: [], projectiles: [], explosions: [] };
   let onlineState = state;
@@ -23,8 +25,12 @@
   let lastFrameTime = performance.now();
   let selectedAmmo = "snowball";
   let connected = false;
+  let connecting = false;
+  let socket = null;
+  let socketInitialization = null;
+  let socketClientLoading = null;
 
-  const LOCAL_TICK_SECONDS = 1 / 20;
+  const LOCAL_TICK_SECONDS = 1 / 60;
   const LOCAL_FLOOR_Y = 458;
   const LOCAL_PLATFORMS = [[265, 405, 365], [430, 570, 315], [595, 735, 365]];
   const LOCAL_AMMUNITION = {
@@ -38,61 +44,142 @@
     makeLocalPlayer("preview-bot-2", "Bot 2", 2, 840, true),
   ];
 
-  const socket = typeof io === "function" ? io({ transports: ["websocket"] }) : null;
+  function loadSocketClient() {
+    if (typeof io === "function") return Promise.resolve(true);
+    if (!socketClientScript) return Promise.resolve(false);
+    if (!socketClientLoading) {
+      socketClientLoading = new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = socketClientScript;
+        script.onload = () => {
+          const loaded = typeof io === "function";
+          if (!loaded) socketClientLoading = null;
+          resolve(loaded);
+        };
+        script.onerror = () => {
+          socketClientLoading = null;
+          resolve(false);
+        };
+        document.head.append(script);
+      });
+    }
+    return socketClientLoading;
+  }
 
-  if (socket) {
-    socket.on("connect", () => {
-      connected = true;
-      connectionDot.classList.add("online");
-      connectionText.textContent = "Connected";
-      socket.emit("request_state");
-    });
+  async function initializeSocket() {
+    if (socket) return socket;
+    if (socketInitialization) return socketInitialization;
+    socketInitialization = (async () => {
+      try {
+        if (!(await loadSocketClient())) {
+          connectionText.textContent = "Online arena unavailable";
+          message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+          return null;
+        }
 
-    socket.on("joined", (data) => {
-      playerId = data.player_id;
-    });
+        socket = io({ autoConnect: false, transports: ["websocket"] });
+        socket.on("connect", () => {
+          connected = true;
+          connecting = false;
+          connectionDot.classList.toggle("online", mode === "online");
+          connectionText.textContent = mode === "bots" ? "Local practice" : "Connected";
+          if (mode === "online") socket.emit("request_state");
+          updateOnlineButton();
+        });
 
-    socket.on("disconnect", () => {
-      connected = false;
-      connectionDot.classList.remove("online");
-      if (mode === "bots") {
-        connectionText.textContent = "Local practice";
-      } else {
-        connectionText.textContent = "Connection lost — reconnecting…";
-        message.textContent = "Reconnecting to the arena…";
-      }
-    });
+        socket.on("joined", (data) => {
+          playerId = data.player_id;
+        });
 
-    socket.on("connect_error", () => {
-      connected = false;
-      connectionDot.classList.remove("online");
-      connectionText.textContent = "Could not join";
-      if (mode === "online") {
+        socket.on("disconnect", () => {
+          connected = false;
+          connecting = false;
+          connectionDot.classList.remove("online");
+          if (mode === "bots") {
+            connectionText.textContent = "Local practice";
+          } else {
+            connectionText.textContent = "Connection lost — reconnecting…";
+            message.textContent = "Reconnecting to the arena…";
+          }
+          updateOnlineButton();
+        });
+
+        socket.on("connect_error", () => {
+          connected = false;
+          connecting = false;
+          connectionDot.classList.remove("online");
+          connectionText.textContent = mode === "bots" ? "Local practice" : "Could not join";
+          if (mode === "online") {
+            message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+          }
+          updateOnlineButton();
+        });
+
+        socket.on("game_state", (nextState) => {
+          onlineState = nextState;
+          if (mode === "online") {
+            state = nextState;
+            renderPlayers();
+            updateMessage();
+          }
+        });
+
+        socket.on("notice", (data) => {
+          if (data && data.message) message.textContent = data.message;
+        });
+
+        window.setInterval(() => {
+          if (connected && mode === "online") socket.emit("request_state");
+        }, 150);
+        return socket;
+      } catch (error) {
+        socket = null;
+        connected = false;
+        connectionDot.classList.remove("online");
+        connectionText.textContent = "Online arena unavailable";
         message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+        console.warn("Hilltop Havoc online arena could not be initialized.", error);
+        return null;
       }
-    });
+    })();
+    try {
+      return await socketInitialization;
+    } finally {
+      socketInitialization = null;
+    }
+  }
 
-    socket.on("game_state", (nextState) => {
-      onlineState = nextState;
-      if (mode === "online") {
-        state = nextState;
-        renderPlayers();
-        updateMessage();
-      }
-    });
+  async function connectOnline() {
+    if (connecting) return;
+    connecting = true;
+    updateOnlineButton();
+    const onlineSocket = await initializeSocket();
+    if (!onlineSocket || mode !== "online") {
+      connecting = false;
+      updateOnlineButton();
+      return;
+    }
+    try {
+      onlineSocket.connect();
+    } catch (error) {
+      connected = false;
+      connecting = false;
+      connectionText.textContent = "Could not join";
+      message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+      console.warn("Hilltop Havoc could not connect to the online arena.", error);
+      updateOnlineButton();
+    }
+  }
 
-    socket.on("notice", (data) => {
-      if (data && data.message) message.textContent = data.message;
-    });
-
-    window.setInterval(() => {
-      if (connected && mode === "online") socket.emit("request_state");
-    }, 150);
-  } else {
-    connectionText.textContent = "Offline practice available";
+  function updateOnlineButton() {
+    const waitingForPlayers = mode === "online" && state.status === "waiting";
+    startMatchButton.hidden = !waitingForPlayers || (connected && state.players.length < 2);
+    startMatchButton.disabled = connecting;
+    startMatchButton.textContent = connected ? "Start Match Now" : "Join Online Arena";
   }
 
   function updateMessage() {
+    message.hidden = mode === "bots" && state.status === "playing";
     const mine = state.players.find((player) => player.id === playerId);
     if (mode === "bots") {
       if (state.status === "finished") {
@@ -120,7 +207,8 @@
     const canRematch = mode === "bots"
       ? state.status === "finished"
       : state.status === "finished" && state.players.length >= 2;
-    startMatchButton.hidden = mode !== "online" || state.status !== "waiting" || state.players.length < 2;
+    updateOnlineButton();
+    touchControls.hidden = mode !== "bots" && state.status !== "playing";
     rematchPanel.classList.toggle("visible", canRematch);
     if (canRematch) {
       if (mode === "bots") {
@@ -192,17 +280,19 @@
     if (key === "Digit1") setAmmo("snowball");
     if (key === "Digit2") setAmmo("bomb");
     if (key === "Digit3") setAmmo("rocket");
-    if (key === "KeyJ" || key === "Enter") {
-      if (mode === "bots") {
-        if (localHuman) fireLocalProjectile(localHuman, selectedAmmo);
-      } else if (connected && socket) {
-        socket.emit("attack", { kind: selectedAmmo });
-      }
-    }
+    if (key === "KeyJ" || key === "Enter") fireSelectedWeapon();
   }
 
   function keyUp(event) {
     if (heldKeys.delete(event.code)) sendInput();
+  }
+
+  function fireSelectedWeapon() {
+    if (mode === "bots") {
+      if (localHuman) fireLocalProjectile(localHuman, selectedAmmo);
+    } else if (connected && socket) {
+      socket.emit("attack", { kind: selectedAmmo });
+    }
   }
 
   window.addEventListener("keydown", keyDown);
@@ -215,27 +305,53 @@
   document.querySelectorAll("[data-ammo]").forEach((button) => {
     button.addEventListener("click", () => setAmmo(button.dataset.ammo));
   });
+  document.querySelectorAll("[data-control]").forEach((button) => {
+    const control = button.dataset.control;
+    const key = { left: "ArrowLeft", right: "ArrowRight", jump: "Space" }[control];
+    if (key) {
+      const release = () => {
+        if (heldKeys.delete(key)) sendInput();
+      };
+      button.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        if (button.setPointerCapture) button.setPointerCapture(event.pointerId);
+        heldKeys.add(key);
+        sendInput();
+      });
+      button.addEventListener("pointerup", release);
+      button.addEventListener("pointercancel", release);
+      button.addEventListener("lostpointercapture", release);
+      button.addEventListener("contextmenu", (event) => event.preventDefault());
+    } else if (control === "fire") {
+      button.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        fireSelectedWeapon();
+      });
+      button.addEventListener("click", (event) => {
+        if (event.detail === 0) fireSelectedWeapon();
+      });
+    }
+  });
   botMatchButton.addEventListener("click", () => {
     if (mode === "bots") {
-      if (!socket) {
-        connectionText.textContent = "Online arena unavailable";
-        message.textContent = "Practice is available offline. Refresh when online play is available.";
-        return;
-      }
       mode = "online";
       localHuman = null;
       state = { status: "waiting", players: [], projectiles: [], explosions: [] };
       onlineState = state;
       botMatchButton.textContent = "Practice vs Bots";
-      socket.connect();
       renderPlayers();
       updateMessage();
+      connectOnline();
       return;
     }
     startLocalBotMatch();
   });
   startMatchButton.addEventListener("click", () => {
-    if (connected && socket && mode === "online") socket.emit("start_match");
+    if (connected && socket && mode === "online") {
+      socket.emit("start_match");
+    } else if (mode === "online") {
+      connectOnline();
+    }
   });
   rematchButton.addEventListener("click", () => {
     if (mode === "bots") {
@@ -287,9 +403,9 @@
       explosions: [],
     };
     botMatchButton.textContent = "Return to Online Arena";
+    lastFrameTime = performance.now();
     renderPlayers();
     updateMessage();
-    if (socket) socket.disconnect();
   }
 
   function nearestOpponent(player) {
