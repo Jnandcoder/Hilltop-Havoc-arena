@@ -14,7 +14,7 @@ The app writes these paths:
 
 - `/players/{uid}` — display name and Firebase server timestamps for account creation/sign-in.
 - `/arena/current` — shared lobby and game state, transactionally updated by REST requests.
-- `/rooms/{roomCode}` — private room state for an invite-only match; room codes are five characters.
+- `/rooms/{roomCode}` — private room state for an invite-only match, including its host, up to six approved players, auto-accept preference, and pending join requests; room codes are five characters.
 
 The browser does not access RTDB directly. The Flask server uses the Admin SDK, so client-side database rules can deny direct access:
 
@@ -64,6 +64,6 @@ The old SQLite account table is no longer used. Its Werkzeug password hashes can
 
 ## Hosting note
 
-The authoritative match is stored in RTDB. Vercel function instances share the same state through Firebase transactions, and the browser uses stateless REST polling so players can connect through different instances. Players that stop polling are removed after 10 seconds. A solo player can start a test match with two bots.
+The authoritative match is stored in RTDB. Vercel function instances share the same state through Firebase transactions, and the browser uses stateless REST polling so players can connect through different instances. Private room guests remain pending until the host approves them, unless the host enables auto-accept. Private rooms support up to six approved players. A solo player can start a test match with two bots.
 
 The website can be installed from a supported browser as a PWA. Offline mode only provides the app shell; sign-in and matches require a network connection.

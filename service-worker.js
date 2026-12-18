@@ -1,4 +1,4 @@
-const CACHE_NAME = "hilltop-havoc-v4";
+const CACHE_NAME = "hilltop-havoc-v5";
 const APP_SHELL = [
   "/offline.html",
   "/static/manifest.webmanifest",

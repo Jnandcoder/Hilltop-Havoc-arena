@@ -181,7 +181,7 @@
     .ammo button { padding: 8px 11px; border: 1px solid #3c4a63; border-radius: 8px; color: #c8d1df; background: #19253a; font-size: 12px; }
     .ammo button.selected { border-color: #b49aff; color: #fff; background: #443760; }
     .mute-toggle { border: 1px solid #3c4a63; border-radius: 8px; color: #c8d1df; background: #19253a; padding: 8px 11px; }
-    .modal-backdrop { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; padding: 18px; background: rgba(6,10,19,.78); }
+    .modal-backdrop { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; padding: 5dvh 12px; background: rgba(6,10,19,.78); }
     .room-card { width: min(440px, 100%); padding: 24px; text-align: center; }
     .room-card h2 { margin: 0 0 8px; }
     .room-code { margin: 12px 0; color: #c1a8ff; font-size: 30px; font-weight: 900; letter-spacing: .18em; }
@@ -195,6 +195,117 @@
     .rematch.visible { display: block; }
     .rematch .secondary { padding: 14px 28px; color: #fff; background: #7653bd; font-size: 16px; }
     .footer { margin-top: 18px; color: #7f8da4; font-size: 12px; text-align: center; }
+    .page.authenticated {
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      max-width: none;
+      overflow: hidden;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      background: #101827;
+    }
+    body:has(.page.authenticated) {
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      background: #101827;
+    }
+    .authenticated > .brand { display: none; }
+    .hud {
+      z-index: 2;
+      flex: 0 0 auto;
+      min-height: 58px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px clamp(12px, 3vw, 32px);
+      border-bottom: 1px solid #2b3850;
+      background: #141f32;
+    }
+    .hud-brand, .hud-actions { display: flex; align-items: center; gap: 10px; }
+    .hud-brand { min-width: 0; }
+    .hud-icon { font-size: 23px; }
+    .hud-name { overflow: hidden; color: #e8e4f7; font-weight: 900; text-overflow: ellipsis; white-space: nowrap; }
+    .hud-game { color: #aebbd0; font-size: 13px; }
+    .hud .secondary, .hud .mute-toggle, .hud .logout { padding: 8px 11px; }
+    .hud-help { min-width: 38px; font-size: 18px; font-weight: 900; }
+    .authenticated form { margin: 0; }
+    .app-screen {
+      min-height: 0;
+      flex: 1;
+      overflow: auto;
+      padding: clamp(14px, 3vw, 36px);
+    }
+    .hub-screen { display: grid; align-content: center; justify-items: center; gap: 22px; }
+    .hub-intro { width: min(940px, 100%); }
+    .hub-intro h1 { margin: 0; font-size: clamp(28px, 5vw, 48px); letter-spacing: -.04em; }
+    .hub-intro p { margin: 8px 0 0; color: #aab6cb; }
+    .game-tile {
+      width: min(940px, 100%);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 24px;
+      padding: clamp(20px, 4vw, 38px);
+      border: 1px solid #394866;
+      border-radius: 22px;
+      background: linear-gradient(125deg, #1d2b43, #182236 65%, #302843);
+      box-shadow: 0 24px 70px rgba(0, 0, 0, .25);
+    }
+    .game-tile h2 { margin: 0 0 8px; font-size: clamp(23px, 3.5vw, 34px); }
+    .game-tile p { max-width: 560px; margin: 0; color: #b0bdd2; line-height: 1.6; }
+    .game-tile-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; }
+    .game-tile-actions .primary { width: auto; margin: 0; }
+    .hub-screen .room-join { width: min(440px, 100%); margin: 0; }
+    .game-screen { display: flex; flex-direction: column; gap: 10px; padding: 10px clamp(10px, 2vw, 24px); }
+    .game-screen[hidden], .hub-screen[hidden] { display: none; }
+    .game-screen .game-panel { min-height: 0; flex: 1; display: flex; flex-direction: column; padding: 10px; border: 0; background: transparent; box-shadow: none; }
+    .game-screen .game-heading { margin-bottom: 8px; }
+    .game-screen .game-heading h2 { font-size: 16px; }
+    .game-screen .arena-wrap { min-height: 0; flex: 1; display: grid; place-items: center; }
+    .game-screen #arena { width: auto; height: auto; max-width: 100%; max-height: 100%; aspect-ratio: 1000 / 540; }
+    .game-screen .players { margin-top: 8px; }
+    .game-screen .player-card { padding: 8px 10px; }
+    .game-screen .help { margin-top: 6px; }
+    .game-screen .rematch { margin-top: 4px; }
+    .room-card {
+      width: min(560px, 100%);
+      max-height: 90dvh;
+      overflow-y: auto;
+      padding: 20px;
+      text-align: center;
+    }
+    .room-layout { display: grid; grid-template-columns: 1fr; gap: 10px; align-items: center; }
+    .room-code { margin: 8px 0; font-size: 28px; }
+    #room-qr { width: 164px; height: 164px; margin: 8px auto; }
+    #room-qr img, #room-qr canvas { width: 148px; height: 148px; }
+    .room-actions { position: sticky; bottom: 0; display: grid; gap: 8px; padding: 6px 0; background: #19253a; }
+    .room-actions button { padding: 10px 12px; }
+    .room-admin { margin-top: 14px; padding-top: 12px; border-top: 1px solid #35445e; text-align: left; }
+    .room-admin h3 { margin: 0 0 8px; font-size: 15px; }
+    .room-admin-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid #293751; }
+    .room-admin-row .player-name { flex: 1; }
+    .room-admin-row button { padding: 7px 10px; }
+    .auto-accept { display: flex; align-items: center; gap: 8px; margin: 10px 0; color: #c8d1df; font-size: 13px; }
+    .room-count { margin: 8px 0; color: #b5c2d6; font-size: 13px; }
+    .how-to-backdrop { z-index: 10; }
+    .how-to-card { width: min(620px, 100%); max-height: 90dvh; overflow-y: auto; padding: clamp(20px, 4vw, 32px); }
+    .how-to-card h2 { margin: 0 0 12px; font-size: 28px; }
+    .how-to-card h3 { margin: 16px 0 6px; color: #c1a8ff; font-size: 15px; }
+    .how-to-card p { margin: 0; color: #c5cede; line-height: 1.6; }
+    .how-to-card .primary { margin-top: 20px; }
+    @media (orientation: landscape) and (max-height: 560px) {
+      .room-card { width: min(760px, 100%); padding: 12px 16px; }
+      .room-layout { grid-template-columns: minmax(0, 1fr) 164px minmax(0, 1fr); gap: 12px; }
+      .room-code { font-size: 24px; }
+      #room-qr { margin: 0 auto; }
+      .room-admin { margin-top: 8px; padding-top: 8px; }
+      .room-card h2 { font-size: 19px; }
+      .room-card > .muted { margin: 4px 0; font-size: 12px; }
+    }
     @media (max-width: 640px) {
       .page { width: min(100% - 20px, 1120px); padding: 20px 0; }
       .auth-panel { padding: 24px 20px; }
@@ -211,11 +322,33 @@
       .arena-wrap { overflow: visible; }
       #arena { border-radius: 14px; }
       .touch-controls:not([hidden]) { inset: auto 8px 8px; }
+      .hud { min-height: 52px; }
+      .hud-game { display: none; }
+      .hud-actions { gap: 6px; }
+      .game-tile { grid-template-columns: 1fr; gap: 16px; }
+      .game-tile-actions { justify-content: flex-start; }
+      .app-screen { padding: 14px; }
+      .game-screen { padding: 6px; }
+    }
+    @media (orientation: landscape) {
+      .game-screen { padding-top: 4px; }
+      .game-screen .game-panel { padding: 4px; }
+      .game-screen .game-heading { margin-bottom: 4px; }
+      .game-screen .players { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; }
+      .game-screen .player-card { padding: 5px 7px; }
+      .game-screen .health-track { margin-top: 4px; }
+      .game-screen .help { font-size: 11px; }
+    }
+    @media (max-height: 500px) and (orientation: landscape) {
+      .hud { min-height: 44px; padding-top: 4px; padding-bottom: 4px; }
+      .game-screen .player-card { display: none; }
+      .game-screen .players { margin: 0; }
+      .game-screen .help { margin: 0; }
     }
   </style>
 </head>
 <body>
-  <main class="page" data-player-name="{{ user['name'] if user else '' }}">
+  <main class="page{% if user %} authenticated{% endif %}" data-player-name="{{ user['name'] if user else '' }}">
     <header class="brand">
       <div class="brand-icon" aria-hidden="true">⛰️</div>
       <div>
@@ -256,33 +389,38 @@
       </form>
     </section>
     {% else %}
-    <section class="panel lobby">
-      <div>
-        <h2>Three players. One hill. Lots of flying stuff.</h2>
-        <p class="muted">Start an online match with two players, or invite a third before the round begins.</p>
+    <header class="hud">
+      <div class="hud-brand"><span class="hud-icon" aria-hidden="true">⛰️</span><span class="hud-name">{{ user["name"] }}</span><span class="hud-game">· Hilltop Havoc</span></div>
+      <div class="hud-actions">
+        <button class="secondary hud-help" id="help-button" type="button" aria-label="How to Play">?</button>
+        <button class="secondary" id="open-room-modal-button" type="button" hidden>Room</button>
+        <button class="mute-toggle" id="mute-toggle" type="button" aria-pressed="false" aria-label="Mute sounds">🔊</button>
+        <form action="{{ url_for('logout') }}" method="post"><button class="logout" type="submit">Sign Out</button></form>
       </div>
-      <div class="lobby-actions">
-        <button class="secondary" id="create-room-button" type="button">Create Private Room</button>
-        <button class="secondary" id="show-join-room-button" type="button">Join Room</button>
-        <form class="room-join" id="join-room-form" hidden>
-          <input id="join-room-code" aria-label="Room code" placeholder="ROOM CODE" maxlength="6" pattern="[A-Za-z0-9]{4,6}" required>
-          <button class="secondary" type="submit">Join</button>
-        </form>
-      </div>
-      <div class="account">
-        <span>Playing as <strong>{{ user["name"] }}</strong></span>
-        <form action="{{ url_for('logout') }}" method="post">
-          <button class="logout" type="submit">Sign out</button>
-        </form>
-      </div>
+    </header>
+    <section class="app-screen hub-screen" id="hub-screen">
+      <div class="hub-intro"><h1>Game Hub</h1><p>Choose an arena and bring your friends along.</p></div>
+      <article class="game-tile" data-game-id="hilltop-havoc">
+        <div><h2>⛰️ Hilltop Havoc</h2><p>Knock rivals off the hill, collect falling power-up crates, and be the last player standing. Play online, host a private room, or practice offline against bots.</p></div>
+        <div class="game-tile-actions">
+          <button class="primary" id="open-game-button" type="button">Play Hilltop Havoc</button>
+          <button class="secondary" id="create-room-button" type="button">Create Private Room</button>
+          <button class="secondary" id="show-join-room-button" type="button">Join Room</button>
+        </div>
+      </article>
+      <form class="room-join" id="join-room-form" hidden>
+        <input id="join-room-code" aria-label="Room code" placeholder="ROOM CODE" maxlength="6" pattern="[A-Za-z0-9]{4,6}" required>
+        <button class="secondary" type="submit">Join</button>
+      </form>
     </section>
+    <section class="app-screen game-screen" id="game-screen" data-game-id="hilltop-havoc" hidden>
     <section class="panel game-panel">
       <div class="game-heading">
         <h2>THE HILLTOP ARENA</h2>
         <div class="arena-tools">
           <button class="secondary" id="start-match-button" type="button">Join Online Arena</button>
           <button class="secondary" id="bot-match-button" type="button">Practice vs Bots</button>
-          <button class="mute-toggle" id="mute-toggle" type="button" aria-pressed="false" aria-label="Mute sounds">🔊 Sound</button>
+          <button class="secondary" id="back-to-hub-button" type="button">Game Hub</button>
           <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Online arena connects when requested</span></div>
         </div>
       </div>
@@ -316,18 +454,35 @@
         <p class="muted" id="rematch-status"></p>
       </div>
     </section>
-    <p class="footer">Online matches support two or three players. Sign-in is handled by Firebase Authentication.</p>
+    </section>
     <div class="modal-backdrop" id="room-modal" hidden>
       <section class="panel room-card" role="dialog" aria-modal="true" aria-labelledby="room-title">
         <h2 id="room-title">Private Room</h2>
         <p class="muted" id="room-description">Share this invite with your friends.</p>
-        <div class="room-code" id="room-code"></div>
-        <div id="room-qr" role="img" aria-label="QR code for the private room invite"></div>
-        <div class="room-actions">
-          <button class="primary" id="copy-invite-button" type="button">Copy Invite Link</button>
-          <button class="secondary" id="share-invite-button" type="button">Share Invite</button>
-          <button class="secondary" id="close-room-button" type="button">Close</button>
+        <div class="room-layout">
+          <div><div class="room-code" id="room-code"></div><div class="room-count" id="room-count"></div></div>
+          <div id="room-qr" role="img" aria-label="QR code for the private room invite"></div>
+          <div class="room-actions">
+            <button class="primary" id="copy-invite-button" type="button">Copy Invite Link</button>
+            <button class="secondary" id="share-invite-button" type="button">Share</button>
+            <button class="secondary" id="close-room-button" type="button">Close</button>
+          </div>
         </div>
+        <div class="room-admin" id="room-admin" hidden>
+          <h3>Room Admin · Join requests</h3>
+          <div id="room-requests"></div>
+          <label class="auto-accept"><input id="auto-accept-toggle" type="checkbox"> Auto-accept players</label>
+          <button class="primary" id="room-start-button" type="button" disabled>Start Match</button>
+        </div>
+      </section>
+    </div>
+    <div class="modal-backdrop how-to-backdrop" id="how-to-modal" hidden>
+      <section class="panel how-to-card" role="dialog" aria-modal="true" aria-labelledby="how-to-title">
+        <h2 id="how-to-title">How to Play</h2>
+        <h3>Objective</h3><p>Knock opponents off the hill and be the last player standing. Collect falling crates for power-ups.</p>
+        <h3>Mobile Controls</h3><p>Use the left thumbstick to move. Tap the right-side buttons to <strong>Fire</strong>, <strong>Jump</strong>, or <strong>Switch Ammo</strong> (Snowball, Bomb, Rocket).</p>
+        <h3>PC Controls</h3><p><strong>Move &amp; jump:</strong> WASD / ASDF / Arrow keys · <strong>Fire:</strong> F / J / Enter or Mouse Click · <strong>Switch ammo:</strong> 1 / 2 / 3 or Q / E</p>
+        <button class="primary" id="dismiss-how-to-button" type="button">Got It / Start</button>
       </section>
     </div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
