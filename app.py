@@ -16,7 +16,7 @@ from firebase_admin import auth as firebase_auth
 from firebase_admin import credentials, db
 from firebase_admin.exceptions import FirebaseError
 from dotenv import load_dotenv
-from flask import Flask, flash, get_flashed_messages, redirect, render_template, request, send_from_directory, session, url_for
+from flask import Flask, flash, get_flashed_messages, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from flask_socketio import SocketIO, emit
 from google.auth import identity_pool
 from google.auth.exceptions import DefaultCredentialsError, OAuthError
@@ -258,6 +258,7 @@ WIDTH = 1000
 FLOOR_Y = 458
 TICK_SECONDS = 1 / 20
 MIN_PLAYERS = 2
+MAX_ROOM_PLAYERS = 6
 PLATFORMS = ((265, 405, 365), (430, 570, 315), (595, 735, 365))
 PLAYER_COLORS = ("#ff6b4a", "#ffd166", "#5de2a0")
 
@@ -287,6 +288,86 @@ AMMUNITION = {
 
 def match_reference():
     return db.reference("/arena/current", app=get_firebase_app())
+
+
+def room_reference(room_code):
+    return db.reference(f"/rooms/{room_code}", app=get_firebase_app())
+
+
+def mutate_room_state(room_code, operation):
+    def update_room(current):
+        if not isinstance(current, dict) or not isinstance(current.get("players"), dict):
+            return current
+        with match_lock:
+            load_match_state(current)
+            changed = operation()
+            updated = {**copy.deepcopy(current), **copy.deepcopy(match)} if changed else copy.deepcopy(current)
+        if changed:
+            updated["updatedAt"] = int(time.time() * 1000)
+        return updated
+
+    committed = room_reference(room_code).transaction(update_room)
+    if not isinstance(committed, dict):
+        return None
+    with match_lock:
+        load_match_state(committed)
+    return committed
+
+
+def join_room_state(room_code, user):
+    def add_player():
+        return add_room_player(match, user)
+
+    return mutate_room_state(room_code, add_player)
+
+
+def add_room_player(room, user):
+    players = room.setdefault("players", {})
+    if user["id"] in players:
+        return True
+    if room.get("status") != "waiting" or len(players) >= MAX_ROOM_PLAYERS:
+        return False
+    slots = {player["slot"] for player in players.values()}
+    slot = next(index for index in range(MAX_ROOM_PLAYERS) if index not in slots)
+    players[user["id"]] = {
+        "id": user["id"],
+        "user_id": user["id"],
+        "connection_id": user["id"],
+        "name": user["name"],
+        "slot": slot,
+        "x": 80 + slot * 168,
+        "y": FLOOR_Y,
+        "vx": 0,
+        "vy": 0,
+        "facing": 1 if slot % 2 == 0 else -1,
+        "health": 100,
+        "alive": True,
+        "on_ground": True,
+        "rematch": False,
+        "input": {"left": False, "right": False, "jump": False},
+        "cooldown_until": 0,
+    }
+    return True
+
+
+def room_response_state(room, user):
+    user_request = room.get("requests", {}).get(user["id"], {})
+    return {
+        "state": public_state(room),
+        "room": {
+            "host": room.get("hostId") == user["id"],
+            "host_name": room.get("players", {}).get(room.get("hostId"), {}).get("name", "Room Host"),
+            "auto_accept": room.get("autoAccept") is True,
+            "request_status": user_request.get("status"),
+            "requests": [
+                {"id": request_id, "name": item.get("name", "Player")}
+                for request_id, item in room.get("requests", {}).items()
+                if item.get("status") == "pending"
+            ] if room.get("hostId") == user["id"] else [],
+            "player_count": len(room.get("players", {})),
+            "max_players": MAX_ROOM_PLAYERS,
+        },
+    }
 
 
 def load_match_state(state):
@@ -396,6 +477,7 @@ def explode(projectile):
         distance = ((player["x"] - projectile["x"]) ** 2 + (player["y"] - 26 - projectile["y"]) ** 2) ** 0.5
         if distance <= radius:
             player["health"] = max(0, player["health"] - AMMUNITION["bomb"]["damage"])
+            player["vx"] += (1 if player["x"] >= projectile["x"] else -1) * 8
             if player["health"] == 0:
                 player["alive"] = False
 
@@ -411,6 +493,8 @@ def update_game():
         if direction:
             player["x"] += direction * 4.5 * scale
             player["facing"] = direction
+        player["x"] += player.get("vx", 0) * scale
+        player["vx"] = player.get("vx", 0) * pow(0.82, scale)
         player["x"] = max(24, min(WIDTH - 24, player["x"]))
 
         if player["input"]["jump"] and player["on_ground"]:
@@ -470,6 +554,7 @@ def update_game():
                 explode(projectile)
             else:
                 hit_player["health"] = max(0, hit_player["health"] - projectile["damage"])
+                hit_player["vx"] += (1 if hit_player["x"] >= projectile["x"] else -1) * 7
                 if hit_player["health"] == 0:
                     hit_player["alive"] = False
             continue
@@ -546,69 +631,6 @@ def home():
     )
 
 
-@app.route("/api/room/<room_code>", methods=["POST"])
-@app.route("/api/room/join", methods=["POST"])
-def join_room(room_code=None):
-    user = current_user()
-    if user is None:
-        return {"error": "Sign in to join a room."}, 401
-
-    payload = request.get_json(silent=True)
-    if room_code is None:
-        room_code = payload.get("roomCode", "") if isinstance(payload, dict) else ""
-    if not isinstance(room_code, str) or not room_code.strip():
-        return {"error": "Enter a room code."}, 400
-    room_code = room_code.strip().upper()
-
-    try:
-        room_ref = db.reference(f"/rooms/{room_code}", app=get_firebase_app())
-        if room_ref.get() is None:
-            return {"error": "Room not found or expired."}, 404
-
-        outcome = {}
-        player = {
-            "id": user["id"],
-            "name": user["name"],
-            "requestedAt": FIREBASE_SERVER_TIMESTAMP,
-        }
-
-        def add_player(room):
-            if not isinstance(room, dict):
-                outcome["error"] = "not_found"
-                return room
-
-            players = room.get("players")
-            if not isinstance(players, dict):
-                players = {}
-            if len(players) >= 6:
-                outcome["error"] = "full"
-                return room
-
-            updated_room = copy.deepcopy(room)
-            auto_accept = room.get("autoAccept") is True or room.get("auto_accept") is True
-            collection_name = "players" if auto_accept else "requests"
-            collection = updated_room.get(collection_name)
-            if not isinstance(collection, dict):
-                collection = {}
-            collection[user["id"]] = player
-            updated_room[collection_name] = collection
-            return updated_room
-
-        room_ref.transaction(add_player)
-        if outcome.get("error") == "not_found":
-            return {"error": "Room not found or expired."}, 404
-        if outcome.get("error") == "full":
-            return {"error": "Room is full."}, 409
-    except (FirebaseConfigurationError, FirebaseUnavailableError) as error:
-        app.logger.warning("Room join is unavailable: %s", error)
-        return {"error": str(error)}, 503
-    except (FirebaseError, RequestException):
-        app.logger.exception("Firebase request failed while joining a room.")
-        return {"error": "Firebase is temporarily unavailable. Try again shortly."}, 503
-
-    return {"ok": True, "status": "pending", "roomCode": room_code}
-
-
 @app.route("/service-worker.js")
 def service_worker():
     response = send_from_directory(app.root_path, "service-worker.js", mimetype="application/javascript")
@@ -620,6 +642,226 @@ def service_worker():
 @app.route("/offline.html")
 def offline_page():
     return send_from_directory(app.root_path, "offline.html")
+
+
+def room_response_error(message, status):
+    return jsonify({"error": message}), status
+
+
+@app.post("/api/rooms")
+def create_private_room():
+    user = current_user()
+    if user is None:
+        return room_response_error("Sign in to create a private room.", 401)
+    if not firebase_configured():
+        return room_response_error("Private rooms require Firebase configuration.", 503)
+
+    try:
+        firebase_app = get_firebase_app()
+        for _attempt in range(5):
+            room_code = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(5))
+            initial = copy.deepcopy(INITIAL_MATCH)
+            initial.update(
+                roomCode=room_code,
+                hostId=user["id"],
+                autoAccept=False,
+                requests={},
+                createdAt=int(time.time() * 1000),
+                tickAt=time.time(),
+            )
+            created = room_reference(room_code).transaction(
+                lambda current: initial if current is None else current
+            )
+            if isinstance(created, dict) and created.get("roomCode") == room_code:
+                state = join_room_state(room_code, user)
+                if state:
+                    return jsonify({"room_code": room_code, **room_response_state(state, user)})
+        return room_response_error("Could not reserve a unique room code. Try again.", 503)
+    except (FirebaseError, RequestException, FirebaseConfigurationError):
+        app.logger.exception("Could not create a Firebase private room.")
+        return room_response_error("Private rooms are temporarily unavailable.", 503)
+
+
+@app.post("/api/room/<room_code>")
+@app.post("/api/room/join", defaults={"room_code": None})
+def private_room_action(room_code):
+    user = current_user()
+    if user is None:
+        return room_response_error("Sign in to join a private room.", 401)
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return room_response_error("Room actions must be a JSON object.", 400)
+    if room_code is None:
+        room_code = data.get("roomCode", "")
+    if not isinstance(room_code, str) or not room_code.strip():
+        return room_response_error("Enter a room code.", 400)
+    room_code = room_code.strip().upper()
+    legacy_join = "action" not in data
+    if not room_code.isascii() or not room_code.isalnum():
+        return room_response_error("Enter a valid room code.", 400)
+    if not legacy_join and (
+        len(room_code) not in (4, 5, 6)
+    ):
+        return room_response_error("Enter a valid 4–6 character room code.", 400)
+    if not firebase_configured():
+        return room_response_error("Private rooms require Firebase configuration.", 503)
+
+    try:
+        reference = room_reference(room_code)
+        action = data.get("action", "join")
+        if action not in {"join", "state", "input", "attack", "start", "rematch", "approve", "decline", "auto_accept"}:
+            return room_response_error("Choose a valid room action.", 400)
+        existing = reference.get()
+        if not isinstance(existing, dict) or not isinstance(existing.get("players"), dict):
+            return room_response_error("Room not found or expired.", 404)
+
+        if action == "join":
+            result = {"error": None}
+
+            def submit_request(room):
+                result["error"] = None
+                requests = room.setdefault("requests", {})
+                if user["id"] in room["players"]:
+                    return room
+                old_request = requests.get(user["id"])
+                if old_request and old_request.get("status") == "pending":
+                    return room
+                if room.get("status") != "waiting":
+                    result["error"] = "That room's match has already started."
+                    return room
+                pending_count = sum(item.get("status") == "pending" for item in requests.values())
+                if len(room["players"]) + pending_count >= MAX_ROOM_PLAYERS:
+                    result["error"] = "That room is full."
+                    return room
+                if room.get("autoAccept") is True and add_room_player(room, user):
+                    requests[user["id"]] = {"name": user["name"], "status": "accepted"}
+                else:
+                    requests[user["id"]] = {
+                        "name": user["name"],
+                        "status": "pending",
+                        "requestedAt": int(time.time() * 1000),
+                    }
+                room["updatedAt"] = int(time.time() * 1000)
+                return room
+
+            state = reference.transaction(submit_request)
+            if result["error"]:
+                return room_response_error(result["error"], 409)
+            if legacy_join:
+                return jsonify({"ok": True, "status": "pending", "roomCode": room_code})
+            return jsonify({"room_code": room_code, **room_response_state(state, user)})
+
+        if action == "state":
+            request_state = existing.get("requests", {}).get(user["id"], {}).get("status")
+            if user["id"] not in existing["players"] and request_state is None:
+                return room_response_error("Join this room before requesting its state.", 403)
+            if user["id"] not in existing["players"]:
+                return jsonify(room_response_state(existing, user))
+
+        if action in {"approve", "decline", "auto_accept"}:
+            if existing.get("hostId") != user["id"]:
+                return room_response_error("Only the room host can manage join requests.", 403)
+            result = {"error": None}
+
+            def manage_request(room):
+                result["error"] = None
+                requests = room.setdefault("requests", {})
+                if action == "auto_accept":
+                    room["autoAccept"] = data.get("enabled") is True
+                    room["updatedAt"] = int(time.time() * 1000)
+                    return room
+                target_id = data.get("player_id")
+                pending = requests.get(target_id)
+                if not isinstance(target_id, str) or not pending or pending.get("status") != "pending":
+                    result["error"] = "That join request is no longer pending."
+                    return room
+                if action == "approve":
+                    if not add_room_player(room, {"id": target_id, "name": pending.get("name", "Player")}):
+                        result["error"] = "The room is full or the match has already started."
+                        return room
+                    pending["status"] = "accepted"
+                else:
+                    pending["status"] = "declined"
+                pending["resolvedAt"] = int(time.time() * 1000)
+                room["updatedAt"] = int(time.time() * 1000)
+                return room
+
+            state = reference.transaction(manage_request)
+            if result["error"]:
+                return room_response_error(result["error"], 409)
+            return jsonify(room_response_state(state, user))
+
+        if user["id"] not in existing["players"]:
+            return room_response_error("Join this room before sending game actions.", 403)
+        if action == "start" and existing.get("hostId") != user["id"]:
+            return room_response_error("Only the room host can start the match.", 403)
+
+        def action_operation():
+            player = match["players"].get(user["id"])
+            if player is None:
+                return False
+            if action == "state":
+                now = time.time()
+                if match.get("status") == "playing" and now - match.get("tickAt", 0) >= TICK_SECONDS:
+                    update_game()
+                    match["tickAt"] = now
+                return True
+            if action == "input":
+                if match.get("status") != "playing" or not player["alive"]:
+                    return False
+                for key in ("left", "right", "jump"):
+                    player["input"][key] = data.get(key) is True
+                return True
+            if action == "attack":
+                kind = data.get("kind")
+                now = time.time()
+                if kind not in AMMUNITION or match.get("status") != "playing" or not player["alive"] or now < player["cooldown_until"]:
+                    return False
+                spec = AMMUNITION[kind]
+                facing = player["facing"]
+                match["projectiles"].append({
+                    "id": match["next_projectile_id"],
+                    "owner": player["id"],
+                    "kind": kind,
+                    "x": player["x"] + facing * 25,
+                    "y": player["y"] - 29,
+                    "vx": facing * spec["speed"],
+                    "vy": -5 if kind == "bomb" else -1 if kind == "snowball" else 0,
+                    "damage": spec["damage"],
+                    "radius": 8 if kind == "bomb" else spec["radius"],
+                    "life": spec["life"],
+                    "age": 0,
+                })
+                match["next_projectile_id"] += 1
+                player["cooldown_until"] = now + spec["cooldown"]
+                return True
+            if action == "start":
+                if (
+                    match["status"] != "waiting"
+                    or len(match["players"]) < MIN_PLAYERS
+                ):
+                    return False
+                start_match()
+                match["tickAt"] = time.time()
+                return True
+            if action == "rematch":
+                if match.get("status") != "finished":
+                    return False
+                player["rematch"] = True
+                if len(match["players"]) >= MIN_PLAYERS and all(item["rematch"] for item in match["players"].values()):
+                    start_match()
+                    match["tickAt"] = time.time()
+                return True
+            return False
+
+        state = mutate_room_state(room_code, action_operation)
+        if not state:
+            return room_response_error("That private room does not exist.", 404)
+        updated_room = reference.get() or state
+        return jsonify(room_response_state(updated_room, user))
+    except (FirebaseError, RequestException, FirebaseConfigurationError):
+        app.logger.exception("Could not synchronize a Firebase private room.")
+        return room_response_error("Private room is temporarily unavailable.", 503)
 
 
 @app.route("/auth", methods=["POST"])

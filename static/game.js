@@ -2,6 +2,7 @@
   const canvas = document.getElementById("arena");
   if (!canvas) return;
 
+  const currentPlayerName = document.querySelector(".page").dataset.playerName;
   const ctx = canvas.getContext("2d");
   const message = document.getElementById("arena-message");
   const playersPanel = document.getElementById("players");
@@ -12,6 +13,29 @@
   const rematchStatus = document.getElementById("rematch-status");
   const botMatchButton = document.getElementById("bot-match-button");
   const startMatchButton = document.getElementById("start-match-button");
+  const touchControls = document.getElementById("touch-controls");
+  const joystick = document.getElementById("joystick");
+  const joystickKnob = document.getElementById("joystick-knob");
+  const showJoinRoomButton = document.getElementById("show-join-room-button");
+  const joinRoomForm = document.getElementById("join-room-form");
+  const joinRoomCode = document.getElementById("join-room-code");
+  const joinRoomError = document.getElementById("join-room-error");
+  const joinRoomSubmit = document.getElementById("join-room-submit");
+  const roomModal = document.getElementById("room-modal");
+  const roomCodeLabel = document.getElementById("room-code");
+  const roomDescription = document.getElementById("room-description");
+  const roomQr = document.getElementById("room-qr");
+  const openRoomModalButton = document.getElementById("open-room-modal-button");
+  const roomCount = document.getElementById("room-count");
+  const roomAdmin = document.getElementById("room-admin");
+  const roomRequests = document.getElementById("room-requests");
+  const autoAcceptToggle = document.getElementById("auto-accept-toggle");
+  const roomStartButton = document.getElementById("room-start-button");
+  const hubScreen = document.getElementById("hub-screen");
+  const gameScreen = document.getElementById("game-screen");
+  const howToModal = document.getElementById("how-to-modal");
+  const muteToggle = document.getElementById("mute-toggle");
+  const socketClientScript = document.currentScript && document.currentScript.dataset.socketClientSrc;
   const heldKeys = new Set();
   let state = { status: "waiting", players: [], projectiles: [], explosions: [] };
   let onlineState = state;
@@ -23,8 +47,29 @@
   let lastFrameTime = performance.now();
   let selectedAmmo = "snowball";
   let connected = false;
+  let connecting = false;
+  let socket = null;
+  let socketInitialization = null;
+  let socketClientLoading = null;
+  let roomCode = "";
+  let roomInfo = null;
+  let lastRoomAdminSnapshot = "";
+  let roomPollTimer = null;
+  let roomInputTimer = null;
+  let pendingRoomInput = null;
+  let lastRoomInput = null;
+  let roomPollPending = false;
+  let afterHowTo = null;
+  let joystickPointer = null;
+  let muted = false;
+  let audioContext = null;
+  let particles = [];
+  let damageNumbers = [];
+  let powerups = [];
+  let shake = 0;
+  let nextPowerupAt = 12;
 
-  const LOCAL_TICK_SECONDS = 1 / 20;
+  const LOCAL_TICK_SECONDS = 1 / 60;
   const LOCAL_FLOOR_Y = 458;
   const LOCAL_PLATFORMS = [[265, 405, 365], [430, 570, 315], [595, 735, 365]];
   const LOCAL_AMMUNITION = {
@@ -32,68 +77,206 @@
     bomb: { speed: 6, damage: 38, radius: 85, life: 1.25, cooldown: 1 },
     rocket: { speed: 13, damage: 28, radius: 7, life: 1.5, cooldown: 0.85 },
   };
+  const AMMO_ORDER = ["snowball", "bomb", "rocket"];
+  const TOUCH_DEVICE = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
   const previewPlayers = [
     makeLocalPlayer("preview-human", "You", 0, 160, false),
     makeLocalPlayer("preview-bot-1", "Bot 1", 1, 500, true),
     makeLocalPlayer("preview-bot-2", "Bot 2", 2, 840, true),
   ];
 
-  const socket = typeof io === "function" ? io({ transports: ["websocket"] }) : null;
+  function loadSocketClient() {
+    if (typeof io === "function") return Promise.resolve(true);
+    if (!socketClientScript) return Promise.resolve(false);
+    if (!socketClientLoading) {
+      socketClientLoading = new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = socketClientScript;
+        script.onload = () => {
+          const loaded = typeof io === "function";
+          if (!loaded) socketClientLoading = null;
+          resolve(loaded);
+        };
+        script.onerror = () => {
+          socketClientLoading = null;
+          resolve(false);
+        };
+        document.head.append(script);
+      });
+    }
 
-  if (socket) {
-    socket.on("connect", () => {
-      connected = true;
-      connectionDot.classList.add("online");
-      connectionText.textContent = "Connected";
-      socket.emit("request_state");
+    return socketClientLoading;
+  }
+
+  function showHowToBeforeStart(startAction) {
+    if (startAction) afterHowTo = startAction;
+    if (localStorage.getItem("hilltop-havoc-how-to-seen")) {
+      const action = afterHowTo;
+      afterHowTo = null;
+      if (action) action();
+      return;
+    }
+    howToModal.hidden = false;
+  }
+
+  function observeArcadeSnapshot(previous, next) {
+    const oldPlayers = new Map((previous.players || []).map((player) => [player.id, player]));
+    (next.players || []).forEach((player) => {
+      const before = oldPlayers.get(player.id);
+      if (!before || player.health >= before.health) return;
+      const damage = before.health - player.health;
+      damageNumbers.push({ x: player.x, y: player.y - 48, value: damage, life: 0.9 });
+      spawnParticles(player.x, player.y - 28, "#fff3de", 12);
+      shake = Math.max(shake, 5);
+      playSound("hit");
     });
-
-    socket.on("joined", (data) => {
-      playerId = data.player_id;
-    });
-
-    socket.on("disconnect", () => {
-      connected = false;
-      connectionDot.classList.remove("online");
-      if (mode === "bots") {
-        connectionText.textContent = "Local practice";
-      } else {
-        connectionText.textContent = "Connection lost — reconnecting…";
-        message.textContent = "Reconnecting to the arena…";
+    const previousExplosions = previous.explosions || [];
+    (next.explosions || []).forEach((explosion) => {
+      const existed = previousExplosions.some((item) => Math.abs(item.x - explosion.x) < 1 && Math.abs(item.y - explosion.y) < 1);
+      if (!existed) {
+        spawnParticles(explosion.x, explosion.y, "#ffad4d", 28);
+        shake = Math.max(shake, 10);
+        playSound("explosion");
       }
     });
+  }
 
-    socket.on("connect_error", () => {
-      connected = false;
-      connectionDot.classList.remove("online");
-      connectionText.textContent = "Could not join";
-      if (mode === "online") {
+  function spawnParticles(x, y, color, count, smoke = false) {
+    for (let index = 0; index < count; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 1 + Math.random() * 4;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        color: smoke ? "#687589" : color,
+        size: smoke ? 3 + Math.random() * 5 : 2 + Math.random() * 4,
+        life: 0.35 + Math.random() * 0.55,
+      });
+    }
+  }
+
+  async function initializeSocket() {
+    if (socket) return socket;
+    if (socketInitialization) return socketInitialization;
+    socketInitialization = (async () => {
+      try {
+        if (!(await loadSocketClient())) {
+          connectionText.textContent = "Online arena unavailable";
+          message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+          return null;
+        }
+
+        socket = io({ autoConnect: false, transports: ["websocket"] });
+        socket.on("connect", () => {
+          connected = true;
+          connecting = false;
+          connectionDot.classList.toggle("online", mode === "online");
+          connectionText.textContent = mode === "bots" ? "Local practice" : "Connected";
+          if (mode === "online") socket.emit("request_state");
+          updateOnlineButton();
+        });
+
+        socket.on("joined", (data) => {
+          playerId = data.player_id;
+        });
+
+        socket.on("disconnect", () => {
+          if (mode === "room") return;
+          connected = false;
+          connecting = false;
+          connectionDot.classList.remove("online");
+          if (mode === "bots") {
+            connectionText.textContent = "Local practice";
+          } else {
+            connectionText.textContent = "Connection lost — reconnecting…";
+            message.textContent = "Reconnecting to the arena…";
+          }
+          updateOnlineButton();
+        });
+
+        socket.on("connect_error", () => {
+          if (mode === "room") return;
+          connected = false;
+          connecting = false;
+          connectionDot.classList.remove("online");
+          connectionText.textContent = mode === "bots" ? "Local practice" : "Could not join";
+          if (mode === "online") {
+            message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+          }
+          updateOnlineButton();
+        });
+
+        socket.on("game_state", (nextState) => {
+          onlineState = nextState;
+          if (mode === "online") {
+            observeArcadeSnapshot(state, nextState);
+            state = nextState;
+            renderPlayers();
+            updateMessage();
+          }
+        });
+
+        socket.on("notice", (data) => {
+          if (data && data.message) message.textContent = data.message;
+        });
+
+        window.setInterval(() => {
+          if (connected && mode === "online") socket.emit("request_state");
+        }, 150);
+        return socket;
+      } catch (error) {
+        socket = null;
+        connected = false;
+        connectionDot.classList.remove("online");
+        connectionText.textContent = "Online arena unavailable";
         message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+        console.warn("Hilltop Havoc online arena could not be initialized.", error);
+        return null;
       }
-    });
+    })();
+    try {
+      return await socketInitialization;
+    } finally {
+      socketInitialization = null;
+    }
+  }
 
-    socket.on("game_state", (nextState) => {
-      onlineState = nextState;
-      if (mode === "online") {
-        state = nextState;
-        renderPlayers();
-        updateMessage();
-      }
-    });
+  async function connectOnline() {
+    if (connecting) return;
+    connecting = true;
+    updateOnlineButton();
+    const onlineSocket = await initializeSocket();
+    if (!onlineSocket || mode !== "online") {
+      connecting = false;
+      updateOnlineButton();
+      return;
+    }
+    try {
+      onlineSocket.connect();
+    } catch (error) {
+      connected = false;
+      connecting = false;
+      connectionText.textContent = "Could not join";
+      message.textContent = "Online arena unavailable. Practice vs Bots still works offline.";
+      console.warn("Hilltop Havoc could not connect to the online arena.", error);
+      updateOnlineButton();
+    }
+  }
 
-    socket.on("notice", (data) => {
-      if (data && data.message) message.textContent = data.message;
-    });
-
-    window.setInterval(() => {
-      if (connected && mode === "online") socket.emit("request_state");
-    }, 150);
-  } else {
-    connectionText.textContent = "Offline practice available";
+  function updateOnlineButton() {
+    const waitingForPlayers = (mode === "online" || mode === "room") && state.status === "waiting";
+    const canStart = mode === "room"
+      ? Boolean(roomInfo && roomInfo.host && state.players.length >= 2)
+      : connected && state.players.length >= 2;
+    startMatchButton.hidden = !waitingForPlayers || !canStart;
+    startMatchButton.disabled = connecting;
+    startMatchButton.textContent = mode === "room" ? "Start Match" : connected ? "Start Match Now" : "Join Online Arena";
   }
 
   function updateMessage() {
-    const mine = state.players.find((player) => player.id === playerId);
+    message.hidden = mode === "bots" && state.status === "playing";
+    const mine = state.players.find((player) => player.id === playerId || (mode === "room" && player.name === currentPlayerName));
     if (mode === "bots") {
       if (state.status === "finished") {
         message.textContent = localHuman && !localHuman.alive
@@ -102,6 +285,10 @@
       } else {
         message.textContent = "Practice match · Bots can target each other too.";
       }
+    } else if (mode === "room" && roomInfo && roomInfo.request_status === "pending") {
+      message.textContent = "Waiting for room host to approve...";
+    } else if (mode === "room" && roomInfo && roomInfo.request_status === "declined") {
+      message.textContent = "The room host declined your request.";
     } else if (state.status === "waiting") {
       const count = state.players.length;
       message.textContent = count >= 2
@@ -120,7 +307,11 @@
     const canRematch = mode === "bots"
       ? state.status === "finished"
       : state.status === "finished" && state.players.length >= 2;
-    startMatchButton.hidden = mode !== "online" || state.status !== "waiting" || state.players.length < 2;
+    updateOnlineButton();
+    touchControls.hidden = !TOUCH_DEVICE || (mode !== "bots" && mode !== "room" && state.status !== "playing");
+    if (mode === "room" && state.status === "waiting" && roomInfo && roomInfo.request_status !== "pending" && roomInfo.request_status !== "declined") {
+      message.textContent = `${state.players.length}/${roomInfo.max_players} players approved · room ${roomCode}`;
+    }
     rematchPanel.classList.toggle("visible", canRematch);
     if (canRematch) {
       if (mode === "bots") {
@@ -147,7 +338,8 @@
       card.className = `player-card${player.alive ? "" : " out"}`;
       const name = document.createElement("div");
       name.className = "player-name";
-      name.textContent = `${player.name}${player.id === playerId ? " (you)" : ""}${player.alive ? "" : " · out"}`;
+      const isCurrentPlayer = player.id === playerId || (mode === "room" && player.name === currentPlayerName);
+      name.textContent = `${player.name}${isCurrentPlayer ? " (you)" : ""}${player.alive ? "" : " · out"}`;
       const track = document.createElement("div");
       track.className = "health-track";
       const bar = document.createElement("div");
@@ -164,10 +356,23 @@
     const input = {
       left: heldKeys.has("ArrowLeft") || heldKeys.has("KeyA"),
       right: heldKeys.has("ArrowRight") || heldKeys.has("KeyD"),
-      jump: heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW"),
+      jump: heldKeys.has("Space") || heldKeys.has("ArrowUp") || heldKeys.has("KeyW") || heldKeys.has("KeyS"),
     };
     if (mode === "bots") {
       if (localHuman) localHuman.input = input;
+      return;
+    }
+    if (mode === "room") {
+      pendingRoomInput = input;
+      if (JSON.stringify(input) === JSON.stringify(lastRoomInput)) return;
+      if (!roomInputTimer) {
+        roomInputTimer = setTimeout(() => {
+          roomInputTimer = null;
+          const nextInput = pendingRoomInput || {};
+          lastRoomInput = nextInput;
+          roomRequest("input", nextInput).catch(showRoomError);
+        }, 50);
+      }
       return;
     }
     if (!connected || !socket) return;
@@ -184,7 +389,7 @@
   function keyDown(event) {
     const key = event.code;
     if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space"].includes(key)) event.preventDefault();
-    if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space", "KeyA", "KeyD", "KeyW"].includes(key)) {
+    if (["ArrowLeft", "ArrowRight", "ArrowUp", "Space", "KeyA", "KeyD", "KeyW", "KeyS"].includes(key)) {
       heldKeys.add(key);
       sendInput();
     }
@@ -192,18 +397,246 @@
     if (key === "Digit1") setAmmo("snowball");
     if (key === "Digit2") setAmmo("bomb");
     if (key === "Digit3") setAmmo("rocket");
-    if (key === "KeyJ" || key === "Enter") {
-      if (mode === "bots") {
-        if (localHuman) fireLocalProjectile(localHuman, selectedAmmo);
-      } else if (connected && socket) {
-        socket.emit("attack", { kind: selectedAmmo });
-      }
-    }
+    if (key === "KeyQ") cycleAmmo(-1);
+    if (key === "KeyE") cycleAmmo(1);
+    if (key === "KeyF" || key === "KeyJ" || key === "Enter") fireSelectedWeapon();
   }
 
   function keyUp(event) {
     if (heldKeys.delete(event.code)) sendInput();
   }
+
+  function fireSelectedWeapon() {
+    if (mode === "bots") {
+      if (localHuman) fireLocalProjectile(localHuman, selectedAmmo);
+    } else if (mode === "room") {
+      playSound("throw");
+      roomRequest("attack", { kind: selectedAmmo }).catch(showRoomError);
+    } else if (connected && socket) {
+      playSound("throw");
+      socket.emit("attack", { kind: selectedAmmo });
+    }
+  }
+
+  function cycleAmmo(direction) {
+    const index = AMMO_ORDER.indexOf(selectedAmmo);
+    setAmmo(AMMO_ORDER[(index + direction + AMMO_ORDER.length) % AMMO_ORDER.length]);
+  }
+
+  function playSound(kind) {
+    if (muted || (!window.AudioContext && !window.webkitAudioContext)) return;
+    if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioContext.state === "suspended") audioContext.resume();
+    const now = audioContext.currentTime;
+    const notes = { jump: [440, 660], throw: [260, 420], hit: [180, 110], explosion: [120, 65], win: [523, 659, 784] };
+    (notes[kind] || notes.hit).forEach((frequency, index) => {
+      const oscillator = audioContext.createOscillator();
+      const gain = audioContext.createGain();
+      oscillator.type = kind === "explosion" ? "sawtooth" : "square";
+      oscillator.frequency.setValueAtTime(frequency, now + index * 0.075);
+      gain.gain.setValueAtTime(0.055, now + index * 0.075);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + index * 0.075 + 0.12);
+      oscillator.connect(gain).connect(audioContext.destination);
+      oscillator.start(now + index * 0.075);
+      oscillator.stop(now + index * 0.075 + 0.13);
+    });
+  }
+
+  function showRoomError(error) {
+    message.textContent = error.message || "Could not join that room.";
+  }
+
+  async function roomRequest(action, data = {}) {
+    const response = await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ action, ...data }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Room request failed.");
+    if (payload.state) {
+      roomInfo = payload.room || roomInfo;
+      observeArcadeSnapshot(state, payload.state);
+      state = payload.state;
+      renderRoomAdmin();
+      renderPlayers();
+      updateMessage();
+    }
+    return payload;
+  }
+
+  async function joinRoom(code, create = false) {
+    roomCode = (code || "").trim().toUpperCase();
+    const response = create
+      ? await fetch("/api/rooms", { method: "POST", credentials: "same-origin" })
+      : await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ action: "join" }),
+      });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Could not create or join room.");
+    roomCode = payload.room_code || roomCode;
+    mode = "room";
+    openRoomModalButton.hidden = false;
+    roomInfo = payload.room || null;
+    if (socket) socket.disconnect();
+    connected = true;
+    connectionDot.classList.add("online");
+    connectionText.textContent = `Private room ${roomCode}`;
+    state = payload.state;
+    hubScreen.hidden = true;
+    gameScreen.hidden = false;
+    renderPlayers();
+    updateMessage();
+    history.replaceState(null, "", `${location.pathname}?room=${roomCode}`);
+    const inviteUrl = new URL(location.href);
+    roomCodeLabel.textContent = roomCode;
+    roomDescription.textContent = roomInfo && roomInfo.request_status === "pending"
+      ? "Waiting for room host to approve..."
+      : "Share this link or scan the code to join your private match.";
+    roomQr.replaceChildren();
+    if (typeof QRCode === "function") {
+      new QRCode(roomQr, {
+        text: inviteUrl.href,
+        width: 174,
+        height: 174,
+        colorDark: "#111a2b",
+        colorLight: "#ffffff",
+        correctLevel: QRCode.CorrectLevel.M,
+      });
+    } else {
+      roomQr.textContent = "QR generator unavailable";
+    }
+    renderRoomAdmin();
+    roomModal.hidden = false;
+    showHowToBeforeStart();
+    if (roomPollTimer) clearInterval(roomPollTimer);
+    roomPollTimer = setInterval(() => {
+      if (roomPollPending) return;
+      roomPollPending = true;
+      roomRequest("state").catch(showRoomError).finally(() => { roomPollPending = false; });
+    }, 500);
+  }
+
+  function renderRoomAdmin() {
+    if (!roomInfo) return;
+    roomAdmin.hidden = !roomInfo.host;
+    roomCount.textContent = `${roomInfo.player_count}/${roomInfo.max_players} approved players`;
+    autoAcceptToggle.checked = roomInfo.auto_accept;
+    roomStartButton.disabled = roomInfo.player_count < 2;
+    roomStartButton.hidden = state.status !== "waiting";
+    const snapshot = JSON.stringify({ roomInfo, status: state.status });
+    if (snapshot === lastRoomAdminSnapshot) return;
+    lastRoomAdminSnapshot = snapshot;
+    roomRequests.replaceChildren();
+    if (!roomInfo.host) return;
+    if (!roomInfo.requests.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted";
+      empty.textContent = "No pending join requests.";
+      roomRequests.append(empty);
+      return;
+    }
+    roomInfo.requests.forEach((request) => {
+      const row = document.createElement("div");
+      row.className = "room-admin-row";
+      const name = document.createElement("span");
+      name.className = "player-name";
+      name.textContent = request.name;
+      const accept = document.createElement("button");
+      accept.className = "secondary";
+      accept.type = "button";
+      accept.textContent = "Accept";
+      accept.addEventListener("click", () => roomRequest("approve", { player_id: request.id }).catch(showRoomError));
+      const decline = document.createElement("button");
+      decline.className = "secondary";
+      decline.type = "button";
+      decline.textContent = "Decline";
+      decline.addEventListener("click", () => roomRequest("decline", { player_id: request.id }).catch(showRoomError));
+      row.append(name, accept, decline);
+      roomRequests.append(row);
+    });
+  }
+
+  document.getElementById("create-room-button").addEventListener("click", () => {
+    joinRoom("", true).catch(showRoomError);
+  });
+  showJoinRoomButton.addEventListener("click", () => {
+    joinRoomForm.hidden = !joinRoomForm.hidden;
+    if (!joinRoomForm.hidden) joinRoomCode.focus();
+  });
+  joinRoomForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    joinRoomError.hidden = true;
+    joinRoomError.textContent = "";
+    joinRoomSubmit.disabled = true;
+    joinRoomSubmit.textContent = "Joining...";
+    try {
+      await joinRoom(joinRoomCode.value);
+    } catch (error) {
+      joinRoomError.textContent = error.message || "Could not join that room.";
+      joinRoomError.hidden = false;
+    } finally {
+      if (!hubScreen.hidden) {
+        joinRoomSubmit.disabled = false;
+        joinRoomSubmit.textContent = "Join";
+      }
+    }
+  });
+  const requestedRoom = new URLSearchParams(location.search).get("room") || sessionStorage.getItem("hilltop-havoc-room");
+  if (requestedRoom) sessionStorage.removeItem("hilltop-havoc-room");
+  if (requestedRoom) joinRoom(requestedRoom).catch(showRoomError);
+  document.getElementById("close-room-button").addEventListener("click", () => { roomModal.hidden = true; });
+  openRoomModalButton.addEventListener("click", () => { roomModal.hidden = false; });
+  document.getElementById("copy-invite-button").addEventListener("click", async (event) => {
+    try {
+      await navigator.clipboard.writeText(location.href);
+      event.currentTarget.textContent = "Invite Copied!";
+    } catch (error) {
+      showRoomError(new Error("Clipboard access is unavailable in this browser."));
+    }
+  });
+  document.getElementById("share-invite-button").addEventListener("click", async () => {
+    if (!navigator.share) return showRoomError(new Error("Sharing is not supported on this device."));
+    try {
+      await navigator.share({ title: "Hilltop Havoc", text: `Join my private room ${roomCode}`, url: location.href });
+    } catch (error) {
+      if (error.name !== "AbortError") showRoomError(error);
+    }
+  });
+  autoAcceptToggle.addEventListener("change", () => {
+    roomRequest("auto_accept", { enabled: autoAcceptToggle.checked }).catch(showRoomError);
+  });
+  const startPrivateMatch = () => showHowToBeforeStart(
+    () => roomRequest("start").catch(showRoomError),
+  );
+  roomStartButton.addEventListener("click", startPrivateMatch);
+  document.getElementById("help-button").addEventListener("click", () => { howToModal.hidden = false; });
+  document.getElementById("dismiss-how-to-button").addEventListener("click", () => {
+    localStorage.setItem("hilltop-havoc-how-to-seen", "1");
+    howToModal.hidden = true;
+    const action = afterHowTo;
+    afterHowTo = null;
+    if (action) action();
+  });
+  document.getElementById("open-game-button").addEventListener("click", () => {
+    hubScreen.hidden = true;
+    gameScreen.hidden = false;
+    showHowToBeforeStart(connectOnline);
+  });
+  document.getElementById("back-to-hub-button").addEventListener("click", () => {
+    gameScreen.hidden = true;
+    hubScreen.hidden = false;
+  });
+  muteToggle.addEventListener("click", () => {
+    muted = !muted;
+    muteToggle.setAttribute("aria-pressed", String(muted));
+    muteToggle.setAttribute("aria-label", muted ? "Enable sounds" : "Mute sounds");
+    muteToggle.textContent = muted ? "🔇 Muted" : "🔊 Sound";
+  });
 
   window.addEventListener("keydown", keyDown);
   window.addEventListener("keyup", keyUp);
@@ -215,31 +648,110 @@
   document.querySelectorAll("[data-ammo]").forEach((button) => {
     button.addEventListener("click", () => setAmmo(button.dataset.ammo));
   });
+  document.querySelectorAll("[data-control]").forEach((button) => {
+    const control = button.dataset.control;
+    const key = { left: "ArrowLeft", right: "ArrowRight", jump: "Space" }[control];
+    if (key) {
+      const release = () => {
+        if (heldKeys.delete(key)) sendInput();
+      };
+      button.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        if (button.setPointerCapture) button.setPointerCapture(event.pointerId);
+        heldKeys.add(key);
+        sendInput();
+      });
+      button.addEventListener("pointerup", release);
+      button.addEventListener("pointercancel", release);
+      button.addEventListener("lostpointercapture", release);
+      button.addEventListener("contextmenu", (event) => event.preventDefault());
+    } else if (control === "fire") {
+      button.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        fireSelectedWeapon();
+      });
+      button.addEventListener("click", (event) => {
+        if (event.detail === 0) fireSelectedWeapon();
+      });
+    } else if (control === "ammo") {
+      button.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        cycleAmmo(1);
+        button.textContent = selectedAmmo.toUpperCase();
+      });
+      button.addEventListener("pointerup", () => { button.textContent = "AMMO"; });
+    }
+  });
+  joystick.addEventListener("pointerdown", (event) => {
+    event.preventDefault();
+    joystickPointer = event.pointerId;
+    joystick.setPointerCapture(event.pointerId);
+    updateJoystick(event);
+  });
+  joystick.addEventListener("pointermove", (event) => {
+    if (event.pointerId === joystickPointer) updateJoystick(event);
+  });
+  const releaseJoystick = (event) => {
+    if (event.pointerId !== joystickPointer) return;
+    joystickPointer = null;
+    joystickKnob.style.transform = "translate(-50%, -50%)";
+    heldKeys.delete("ArrowLeft");
+    heldKeys.delete("ArrowRight");
+    heldKeys.delete("Space");
+    sendInput();
+  };
+  joystick.addEventListener("pointerup", releaseJoystick);
+  joystick.addEventListener("pointercancel", releaseJoystick);
+  joystick.addEventListener("lostpointercapture", releaseJoystick);
+  function updateJoystick(event) {
+    const bounds = joystick.getBoundingClientRect();
+    const radius = bounds.width * 0.32;
+    const dx = Math.max(-1, Math.min(1, (event.clientX - (bounds.left + bounds.width / 2)) / radius));
+    const dy = Math.max(-1, Math.min(1, (event.clientY - (bounds.top + bounds.height / 2)) / radius));
+    joystickKnob.style.transform = `translate(calc(-50% + ${dx * radius}px), calc(-50% + ${dy * radius}px))`;
+    heldKeys.delete("ArrowLeft");
+    heldKeys.delete("ArrowRight");
+    heldKeys.delete("Space");
+    if (dx < -0.22) heldKeys.add("ArrowLeft");
+    if (dx > 0.22) heldKeys.add("ArrowRight");
+    if (dy < -0.62) heldKeys.add("Space");
+    sendInput();
+  }
+  canvas.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button === 0) fireSelectedWeapon();
+  });
   botMatchButton.addEventListener("click", () => {
     if (mode === "bots") {
-      if (!socket) {
-        connectionText.textContent = "Online arena unavailable";
-        message.textContent = "Practice is available offline. Refresh when online play is available.";
-        return;
-      }
       mode = "online";
       localHuman = null;
       state = { status: "waiting", players: [], projectiles: [], explosions: [] };
       onlineState = state;
       botMatchButton.textContent = "Practice vs Bots";
-      socket.connect();
       renderPlayers();
       updateMessage();
+      connectOnline();
       return;
     }
-    startLocalBotMatch();
+    showHowToBeforeStart(startLocalBotMatch);
   });
   startMatchButton.addEventListener("click", () => {
-    if (connected && socket && mode === "online") socket.emit("start_match");
+    if (mode === "room") {
+      startPrivateMatch();
+      return;
+    }
+    if (connected && socket && mode === "online") {
+      socket.emit("start_match");
+    } else if (mode === "online") {
+      connectOnline();
+    }
   });
   rematchButton.addEventListener("click", () => {
     if (mode === "bots") {
       startLocalBotMatch();
+    } else if (mode === "room") {
+      roomRequest("rematch").catch(showRoomError);
     } else if (connected && socket) {
       socket.emit("rematch");
     }
@@ -275,6 +787,11 @@
     localAccumulator = 0;
     heldKeys.clear();
     localHuman = makeLocalPlayer("local-human", "You", 0, 160, false);
+    particles = [];
+    damageNumbers = [];
+    powerups = [];
+    shake = 0;
+    nextPowerupAt = 8 + Math.random() * 5;
     state = {
       status: "playing",
       winner: null,
@@ -287,9 +804,9 @@
       explosions: [],
     };
     botMatchButton.textContent = "Return to Online Arena";
+    lastFrameTime = performance.now();
     renderPlayers();
     updateMessage();
-    if (socket) socket.disconnect();
   }
 
   function nearestOpponent(player) {
@@ -355,6 +872,9 @@
       age: 0,
     });
     player.cooldownUntil = localTime + spec.cooldown;
+    if (player.rapidUntil > localTime) player.cooldownUntil = localTime + spec.cooldown * 0.38;
+    spawnParticles(startX, startY, kind === "rocket" ? "#ff875c" : "#efffff", 5, kind === "rocket");
+    playSound("throw");
   }
 
   function damageLocalPlayers(projectile, radius, centerX, centerY) {
@@ -362,7 +882,13 @@
       if (!player.alive || player.id === projectile.owner) return;
       const distance = Math.hypot(player.x - centerX, player.y - 26 - centerY);
       if (distance <= radius) {
-        player.health = Math.max(0, player.health - projectile.damage);
+        const damage = player.shieldUntil > localTime ? Math.ceil(projectile.damage / 2) : projectile.damage;
+        player.health = Math.max(0, player.health - damage);
+        player.knockback = (player.knockback || 0) + Math.sign(player.x - centerX || 1) * (player.megaUntil > localTime ? 13 : 8);
+        damageNumbers.push({ x: player.x, y: player.y - 45, value: damage, life: 1 });
+        spawnParticles(player.x, player.y - 25, "#ffbd66", 10);
+        shake = Math.max(shake, 9);
+        playSound("hit");
         if (player.health === 0) player.alive = false;
       }
     });
@@ -376,6 +902,9 @@
       life: 0.35,
     });
     damageLocalPlayers(projectile, projectile.blastRadius, projectile.x, projectile.y);
+    spawnParticles(projectile.x, projectile.y, "#ffad4d", 32);
+    shake = Math.max(shake, 12);
+    playSound("explosion");
   }
 
   function updateLocalGame() {
@@ -390,11 +919,14 @@
         player.x += direction * 4.5 * scale;
         player.facing = direction;
       }
+      player.x += (player.knockback || 0) * scale;
+      player.knockback = (player.knockback || 0) * Math.pow(0.82, scale);
       player.x = Math.max(24, Math.min(976, player.x));
 
       if (player.input.jump && player.on_ground) {
         player.vy = -11;
         player.on_ground = false;
+        if (player === localHuman) playSound("jump");
       }
       player.vy += 0.48 * scale;
       player.y += player.vy * scale;
@@ -427,6 +959,7 @@
       projectile.life -= LOCAL_TICK_SECONDS;
       projectile.x += projectile.vx * scale;
       projectile.y += projectile.vy * scale;
+      if (projectile.kind === "rocket" && Math.random() < 0.8) spawnParticles(projectile.x, projectile.y, "#ff875c", 1, true);
       if (projectile.kind === "bomb") projectile.vy += 0.25 * scale;
 
       if (projectile.kind === "bomb" && (projectile.life <= 0 || projectile.y >= LOCAL_FLOOR_Y)) {
@@ -442,7 +975,13 @@
         if (projectile.kind === "bomb") {
           explodeLocalProjectile(projectile);
         } else {
-          hitPlayer.health = Math.max(0, hitPlayer.health - projectile.damage);
+          const damage = hitPlayer.shieldUntil > localTime ? Math.ceil(projectile.damage / 2) : projectile.damage;
+          hitPlayer.health = Math.max(0, hitPlayer.health - damage);
+          hitPlayer.knockback = (hitPlayer.knockback || 0) + Math.sign(projectile.vx) * (hitPlayer.megaUntil > localTime ? 12 : 7);
+          spawnParticles(hitPlayer.x, hitPlayer.y - 28, projectile.kind === "snowball" ? "#eaffff" : "#ff9f45", 12);
+          damageNumbers.push({ x: hitPlayer.x, y: hitPlayer.y - 45, value: damage, life: 0.9 });
+          shake = Math.max(shake, 5);
+          playSound("hit");
           if (hitPlayer.health === 0) hitPlayer.alive = false;
         }
         return;
@@ -458,6 +997,35 @@
       explosion.life -= LOCAL_TICK_SECONDS;
     });
     state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
+    if (localTime >= nextPowerupAt && powerups.length < 1) {
+      powerups.push({ x: 120 + Math.random() * 760, y: 430, kind: ["rapid", "shield", "mega", "health"][Math.floor(Math.random() * 4)], bob: 0 });
+      nextPowerupAt = localTime + 14 + Math.random() * 10;
+    }
+    powerups.forEach((crate) => {
+      crate.bob += LOCAL_TICK_SECONDS * 4;
+      const collector = state.players.find((player) => player.alive && Math.abs(player.x - crate.x) < 28 && Math.abs(player.y - crate.y) < 45);
+      if (collector) {
+        const perk = { rapid: "Rapid Fire!", shield: "Shield!", mega: "Mega Knockback!", health: "Health Pack!" }[crate.kind];
+        if (crate.kind === "rapid") collector.rapidUntil = localTime + 8;
+        if (crate.kind === "shield") collector.shieldUntil = localTime + 8;
+        if (crate.kind === "mega") collector.megaUntil = localTime + 8;
+        if (crate.kind === "health") collector.health = Math.min(100, collector.health + 35);
+        damageNumbers.push({ x: collector.x, y: collector.y - 60, value: perk, life: 1.2 });
+        spawnParticles(crate.x, crate.y, "#ffe27a", 16);
+        powerups = powerups.filter((item) => item !== crate);
+        playSound("win");
+      }
+    });
+    particles.forEach((particle) => {
+      particle.x += particle.vx;
+      particle.y += particle.vy;
+      particle.vy += 0.08;
+      particle.life -= LOCAL_TICK_SECONDS;
+    });
+    particles = particles.filter((particle) => particle.life > 0);
+    damageNumbers.forEach((item) => { item.y -= 0.55; item.life -= LOCAL_TICK_SECONDS; });
+    damageNumbers = damageNumbers.filter((item) => item.life > 0);
+    shake *= 0.88;
     state.players = state.players.filter((player) => !player.isBot || player.alive);
 
     const alivePlayers = state.players.filter((player) => player.alive);
@@ -468,6 +1036,7 @@
         : localHuman.alive ? "Draw" : "Bots";
       heldKeys.clear();
       localHuman.input = { left: false, right: false, jump: false };
+      if (state.winner === "You") playSound("win");
     }
   }
 
@@ -539,7 +1108,7 @@
   }
 
   function drawPlayer(player) {
-    const colors = ["#ff6b4a", "#ffd166", "#5de2c2"];
+    const colors = ["#ff6b4a", "#ffd166", "#5de2c2", "#b49aff", "#ff8fc7", "#83d9ff"];
     const color = colors[player.slot] || "#b49aff";
     const x = player.x;
     const bottom = player.y;
@@ -598,6 +1167,7 @@
       ctx.arc(projectile.x + 5, projectile.y - 7, 3, 0, Math.PI * 2);
       ctx.fill();
     } else if (projectile.kind === "rocket") {
+      if (Math.random() < 0.45) spawnParticles(projectile.x - 12, projectile.y, "#ff875c", 1, true);
       ctx.fillStyle = "rgba(255,126,83,.55)";
       ctx.beginPath();
       ctx.moveTo(projectile.x - 12, projectile.y - 4);
@@ -624,6 +1194,41 @@
     });
   }
 
+  function drawArcadeEffects() {
+    particles.forEach((particle) => {
+      ctx.globalAlpha = Math.max(0, Math.min(1, particle.life * 2));
+      ctx.fillStyle = particle.color;
+      ctx.beginPath();
+      ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+      ctx.fill();
+    });
+    damageNumbers.forEach((item) => {
+      ctx.globalAlpha = Math.min(1, item.life * 2);
+      ctx.fillStyle = "#fff2a8";
+      ctx.strokeStyle = "rgba(35,42,58,.8)";
+      ctx.lineWidth = 3;
+      ctx.font = "bold 16px Trebuchet MS, Arial";
+      ctx.textAlign = "center";
+      ctx.strokeText(typeof item.value === "number" ? `-${item.value}` : item.value, item.x, item.y);
+      ctx.fillText(typeof item.value === "number" ? `-${item.value}` : item.value, item.x, item.y);
+    });
+    powerups.forEach((crate) => {
+      ctx.save();
+      ctx.translate(crate.x, crate.y + Math.sin(crate.bob) * 4);
+      ctx.fillStyle = "#ffcc58";
+      roundedRect(-15, -15, 30, 30, 5);
+      ctx.strokeStyle = "#fff2a8";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(-10, -10, 20, 20);
+      ctx.fillStyle = "#49345d";
+      ctx.font = "bold 14px Trebuchet MS, Arial";
+      ctx.textAlign = "center";
+      ctx.fillText(({ rapid: "R", shield: "S", mega: "K", health: "+" })[crate.kind], 0, 5);
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+  }
+
   function draw() {
     const now = performance.now();
     const elapsed = Math.min((now - lastFrameTime) / 1000, 0.1);
@@ -641,7 +1246,21 @@
         updateMessage();
       }
     }
+    if (mode !== "bots") {
+      particles.forEach((particle) => {
+        particle.x += particle.vx * elapsed * 60;
+        particle.y += particle.vy * elapsed * 60;
+        particle.vy += 0.08;
+        particle.life -= elapsed;
+      });
+      particles = particles.filter((particle) => particle.life > 0);
+      damageNumbers.forEach((item) => { item.y -= elapsed * 34; item.life -= elapsed; });
+      damageNumbers = damageNumbers.filter((item) => item.life > 0);
+      shake *= 0.9;
+    }
 
+    ctx.save();
+    if (shake > 0.2) ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake);
     drawBackground();
     drawExplosions();
     state.projectiles.forEach(drawProjectile);
@@ -649,6 +1268,7 @@
       ? previewPlayers
       : state.players;
     playersToDraw.forEach(drawPlayer);
+    drawArcadeEffects();
     if (state.status === "waiting" && state.players.length === 0) {
       ctx.fillStyle = "rgba(31,49,73,.72)";
       roundedRect(390, 236, 220, 54, 15);
@@ -657,6 +1277,7 @@
       ctx.textAlign = "center";
       ctx.fillText(connected ? "Waiting for rivals…" : "Connecting…", 500, 270);
     }
+    ctx.restore();
     requestAnimationFrame(draw);
   }
 

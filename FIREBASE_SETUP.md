@@ -1,6 +1,6 @@
 # Firebase setup
 
-The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and the live arena. Authenticated Flask REST endpoints read and transactionally update the shared RTDB match at `/arena/current`; clients poll `/api/state` to advance physics and receive snapshots. This works across stateless Vercel function instances without WebSocket affinity.
+The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and matches. The shared online arena uses `/arena/current`; private rooms are stored independently at `/rooms/{roomCode}` and are updated through authenticated HTTP polling at `/api/room/{roomCode}`. Private rooms do not rely on WebSocket affinity, so they work across stateless Vercel function instances.
 
 ## 1. Create and configure a Firebase project
 
@@ -14,6 +14,7 @@ The app writes these paths:
 
 - `/players/{uid}` — display name and Firebase server timestamps for account creation/sign-in.
 - `/arena/current` — shared lobby and game state, transactionally updated by REST requests.
+- `/rooms/{roomCode}` — private room state for an invite-only match, including its host, up to six approved players, auto-accept preference, and pending join requests; room codes are five characters.
 
 The browser does not access RTDB directly. The Flask server uses the Admin SDK, so client-side database rules can deny direct access:
 
@@ -63,6 +64,6 @@ The old SQLite account table is no longer used. Its Werkzeug password hashes can
 
 ## Hosting note
 
-The authoritative match is stored in RTDB. Vercel function instances share the same state through Firebase transactions, and the browser uses stateless REST polling so players can connect through different instances. Players that stop polling are removed after 10 seconds. A solo player can start a test match with two bots.
+The authoritative match is stored in RTDB. Vercel function instances share the same state through Firebase transactions, and the browser uses stateless REST polling so players can connect through different instances. Private room guests remain pending until the host approves them, unless the host enables auto-accept. Private rooms support up to six approved players. A solo player can start a test match with two bots.
 
 The website can be installed from a supported browser as a PWA. Offline mode only provides the app shell; sign-in and matches require a network connection.

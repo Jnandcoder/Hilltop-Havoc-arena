@@ -200,6 +200,9 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest.data)["display"], "standalone")
         self.assertEqual(worker.status_code, 200)
         self.assertEqual(worker.headers["Service-Worker-Allowed"], "/")
+        self.assertIn(b"hilltop-havoc-v5", worker.data)
+        self.assertIn(b"self.skipWaiting()", worker.data)
+        self.assertIn(b"self.clients.claim()", worker.data)
         self.assertEqual(offline.status_code, 200)
         manifest.close()
         worker.close()
@@ -268,19 +271,26 @@ class OnlineArenaTests(unittest.TestCase):
 
     def test_room_join_supports_both_route_formats_and_normalizes_room_code(self):
         browser = self.create_account(0)
-        self.firebase_data["/rooms/94FUV"] = {"players": {}, "requests": {}}
-        self.firebase_data["/rooms/AB123"] = {"players": {}, "requests": {}}
+        self.firebase_data["/rooms/94FUV"] = {"status": "waiting", "players": {}, "requests": {}}
+        self.firebase_data["/rooms/AB123"] = {"status": "waiting", "players": {}, "requests": {}}
 
         path_response = browser.post("/api/room/94fuv")
         body_response = browser.post(
             "/api/room/join",
             json={"roomCode": "  ab123 "},
         )
+        private_room_response = browser.post(
+            "/api/room/AB123",
+            json={"action": "join"},
+        )
 
         self.assertEqual(path_response.status_code, 200)
         self.assertEqual(path_response.json, {"ok": True, "status": "pending", "roomCode": "94FUV"})
         self.assertEqual(body_response.status_code, 200)
         self.assertEqual(body_response.json, {"ok": True, "status": "pending", "roomCode": "AB123"})
+        self.assertEqual(private_room_response.status_code, 200)
+        self.assertEqual(private_room_response.json["room"]["request_status"], "pending")
+        self.assertIn("state", private_room_response.json)
         self.assertIn("uid-0", self.firebase_data["/rooms/94FUV"]["requests"])
         self.assertIn("uid-0", self.firebase_data["/rooms/AB123"]["requests"])
 
@@ -288,6 +298,7 @@ class OnlineArenaTests(unittest.TestCase):
         browser = self.create_account(0)
         missing = browser.post("/api/room/join", json={"roomCode": "expired"})
         self.firebase_data["/rooms/FULL1"] = {
+            "status": "waiting",
             "players": {f"player-{index}": {} for index in range(6)},
             "requests": {},
         }
@@ -296,11 +307,12 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(missing.json, {"error": "Room not found or expired."})
         self.assertEqual(full.status_code, 409)
-        self.assertEqual(full.json, {"error": "Room is full."})
+        self.assertEqual(full.json, {"error": "That room is full."})
 
     def test_room_join_adds_player_directly_when_auto_accept_is_enabled(self):
         browser = self.create_account(0)
         self.firebase_data["/rooms/AUTO1"] = {
+            "status": "waiting",
             "autoAccept": True,
             "players": {},
             "requests": {},
@@ -310,7 +322,10 @@ class OnlineArenaTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertIn("uid-0", self.firebase_data["/rooms/AUTO1"]["players"])
-        self.assertEqual(self.firebase_data["/rooms/AUTO1"]["requests"], {})
+        self.assertEqual(
+            self.firebase_data["/rooms/AUTO1"]["requests"]["uid-0"]["status"],
+            "accepted",
+        )
 
     def test_leader_lease_is_exclusive_and_expires(self):
         with patch.object(game, "SERVER_INSTANCE_ID", "first-instance"):
@@ -326,6 +341,10 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertIn(b"Sign in", landing.data)
 
         browsers = [self.create_account(index) for index in range(3)]
+        game_hub = browsers[0].get("/")
+        self.assertIn(b"class=\"page authenticated\"", game_hub.data)
+        self.assertIn(b"Game Hub", game_hub.data)
+        self.assertIn(b"How to Play", game_hub.data)
         browsers[0].post("/logout")
         bad_login = browsers[0].post(
             "/auth",
@@ -389,6 +408,106 @@ class OnlineArenaTests(unittest.TestCase):
         committed = game.mutate_match_state(set_waiting_winner)
         self.assertEqual(committed["winner"], "Shared state")
         self.assertEqual(self.firebase_data["/arena/current"]["winner"], "Shared state")
+
+    def test_private_rooms_are_created_joined_and_played_through_http(self):
+        creator = self.create_account(0)
+        guest = self.create_account(1)
+
+        created = creator.post("/api/rooms")
+        self.assertEqual(created.status_code, 200)
+        payload = created.get_json()
+        room_code = payload["room_code"]
+        room_path = f"/rooms/{room_code}"
+        self.assertEqual(len(room_code), 5)
+        self.assertEqual(len(payload["state"]["players"]), 1)
+        self.assertIn(room_path, self.firebase_data)
+
+        joined = guest.post(
+            f"/api/room/{room_code.lower()}",
+            json={"action": "join"},
+        )
+        self.assertEqual(joined.status_code, 200)
+        guest_payload = joined.get_json()
+        self.assertEqual(len(guest_payload["state"]["players"]), 1)
+        self.assertEqual(guest_payload["room"]["request_status"], "pending")
+        self.assertEqual(guest_payload["room"]["max_players"], 6)
+
+        unauthorized = guest.post(
+            f"/api/room/{room_code}",
+            json={"action": "approve", "player_id": "uid-1"},
+        )
+        self.assertEqual(unauthorized.status_code, 403)
+        approved = creator.post(
+            f"/api/room/{room_code}",
+            json={"action": "approve", "player_id": "uid-1"},
+        )
+        self.assertEqual(len(approved.get_json()["state"]["players"]), 2)
+        guest_start = guest.post(f"/api/room/{room_code}", json={"action": "start"})
+        self.assertEqual(guest_start.status_code, 403)
+
+        started = creator.post(f"/api/room/{room_code}", json={"action": "start"})
+        self.assertEqual(started.get_json()["state"]["status"], "playing")
+        attacked = creator.post(
+            f"/api/room/{room_code}",
+            json={"action": "attack", "kind": "bomb"},
+        )
+        self.assertEqual(attacked.status_code, 200)
+        self.assertEqual(self.firebase_data[room_path]["projectiles"][0]["kind"], "bomb")
+
+    def test_private_room_auto_accept_and_six_player_capacity(self):
+        creator = self.create_account(0)
+        guests = [self.create_account(index) for index in range(1, 7)]
+        created = creator.post("/api/rooms").get_json()
+        room_code = created["room_code"]
+        creator.post(
+            f"/api/room/{room_code}",
+            json={"action": "auto_accept", "enabled": True},
+        )
+        for guest in guests[:5]:
+            joined = guest.post(f"/api/room/{room_code}", json={"action": "join"})
+            self.assertEqual(joined.status_code, 200)
+            self.assertEqual(joined.get_json()["room"]["request_status"], "accepted")
+        full = guests[5].post(f"/api/room/{room_code}", json={"action": "join"})
+        self.assertEqual(full.status_code, 409)
+        self.assertEqual(len(self.firebase_data[f"/rooms/{room_code}"]["players"]), 6)
+        self.assertEqual(
+            creator.post(f"/api/room/{room_code}", json={"action": "start"}).get_json()["state"]["status"],
+            "playing",
+        )
+
+    def test_pending_requests_reserve_private_room_capacity(self):
+        creator = self.create_account(0)
+        guests = [self.create_account(index) for index in range(1, 7)]
+        created = creator.post("/api/rooms").get_json()
+        room_code = created["room_code"]
+        for guest in guests[:5]:
+            self.assertEqual(
+                guest.post(f"/api/room/{room_code}", json={"action": "join"}).status_code,
+                200,
+            )
+        full = guests[5].post(f"/api/room/{room_code}", json={"action": "join"})
+        self.assertEqual(full.status_code, 409)
+        host_state = creator.post(
+            f"/api/room/{room_code}",
+            json={"action": "state"},
+        ).get_json()
+        self.assertEqual(host_state["room"]["player_count"], 1)
+        self.assertEqual(len(host_state["room"]["requests"]), 5)
+
+    def test_private_room_actions_require_auth_and_room_membership(self):
+        anonymous = game.app.test_client()
+        self.assertEqual(
+            anonymous.post("/api/room/ABCD", json={"action": "join"}).status_code,
+            401,
+        )
+        creator = self.create_account(0)
+        outsider = self.create_account(1)
+        created = creator.post("/api/rooms").get_json()
+        response = outsider.post(
+            f"/api/room/{created['room_code']}",
+            json={"action": "state"},
+        )
+        self.assertEqual(response.status_code, 403)
 
 
 if __name__ == "__main__":
