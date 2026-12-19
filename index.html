@@ -380,6 +380,153 @@
       .game-screen .players { margin: 0; }
       .game-screen .help { margin: 0; }
     }
+    .page.authenticated { width: 100vw; }
+    .hud { min-height: 52px; padding: 6px clamp(8px, 2vw, 20px); }
+    .hud-game { display: none; }
+    .hud-actions { gap: 7px; }
+    .hud-actions .secondary, .hud-actions .logout { padding: 8px 11px; }
+    .app-screen { min-width: 0; padding: 0; overflow: hidden; }
+    .hub-screen { padding: clamp(14px, 3vw, 36px); overflow: auto; }
+    .game-screen { min-width: 0; padding: 0; gap: 0; overflow: hidden; }
+    .game-screen .game-panel {
+      position: relative;
+      min-width: 0;
+      min-height: 0;
+      flex: 1 1 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 0;
+      overflow: hidden;
+      padding: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+    .game-screen .arena-wrap {
+      min-width: 0;
+      min-height: 0;
+      flex: 1 1 auto;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      border: 0;
+      border-radius: 0;
+      background: #b8e4ed;
+    }
+    .game-screen #arena {
+      width: auto;
+      height: auto;
+      max-width: 100%;
+      max-height: 100%;
+      aspect-ratio: 1000 / 540;
+      border-radius: 0;
+    }
+    .game-screen .players, .game-screen .help { display: none; }
+    .game-screen .arena-message { z-index: 1; }
+    .game-screen .game-controls {
+      flex: 0 0 auto;
+      display: flex;
+      justify-content: center;
+      padding: 8px;
+      background: #141f32;
+    }
+    .game-screen .game-controls .ammo { justify-content: center; }
+    .game-screen .touch-controls:not([hidden]) {
+      position: absolute;
+      inset: auto 12px 12px;
+      z-index: 2;
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      pointer-events: none;
+    }
+    .game-screen .touch-controls > * { pointer-events: auto; }
+    .game-screen .rematch.visible {
+      position: absolute;
+      z-index: 3;
+      top: 50%;
+      left: 50%;
+      margin: 0;
+      padding: 14px;
+      transform: translate(-50%, -50%);
+      border: 1px solid #53627a;
+      border-radius: 12px;
+      background: rgba(20, 31, 50, .94);
+    }
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .room-menu { display: grid; gap: 12px; }
+    .room-menu > .muted { margin: 0; }
+    .room-menu .room-join {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      gap: 8px;
+      margin: 0;
+    }
+    .room-menu .room-join-field { min-width: 0; }
+    .room-menu .room-join input { width: 100%; }
+    @media (pointer: coarse) {
+      .game-screen .game-controls { display: none; }
+      .game-screen .touch-controls .joystick { width: clamp(88px, 22vh, 128px); }
+      .game-screen .touch-controls .action-cluster {
+        grid-template-columns: repeat(2, 48px);
+        grid-template-rows: 48px 42px;
+        gap: 6px;
+      }
+      .game-screen .touch-controls button { min-width: 42px; min-height: 42px; }
+      .game-screen .touch-controls [data-control="fire"] { width: 54px; height: 54px; }
+    }
+    @media (max-width: 640px) {
+      .hud { gap: 6px; padding-right: 8px; padding-left: 8px; }
+      .hud-brand { gap: 6px; }
+      .hud-icon { font-size: 19px; }
+      .hud-actions { gap: 4px; }
+      .hud-actions .secondary, .hud-actions .logout { padding: 7px 8px; font-size: 12px; }
+    }
+    @media (orientation: portrait) {
+      .hud { min-height: 50px; }
+      .game-screen .game-panel { gap: 6px; padding: 6px; }
+      .game-screen .arena-wrap { flex: 1 1 auto; }
+      .game-screen .touch-controls:not([hidden]) {
+        position: static;
+        inset: auto;
+        flex: 0 0 auto;
+        min-height: clamp(112px, 17vh, 152px);
+        align-items: center;
+        padding: 0 4px max(8px, env(safe-area-inset-bottom));
+      }
+      .game-screen .touch-controls .joystick { width: clamp(96px, 27vw, 140px); }
+      .game-screen .touch-controls .action-cluster {
+        grid-template-columns: repeat(2, 54px);
+        grid-template-rows: 54px 46px;
+        gap: 7px;
+      }
+      .game-screen .touch-controls button { min-width: 48px; min-height: 46px; }
+      .game-screen .touch-controls [data-control="fire"] { width: 60px; height: 60px; }
+    }
+    @media (orientation: landscape) {
+      .game-screen .game-panel { padding: 2px; }
+      .game-screen .touch-controls:not([hidden]) { inset: auto 10px 10px; }
+      .game-screen .touch-controls .joystick { width: clamp(76px, 22vh, 108px); }
+      .game-screen .touch-controls .action-cluster {
+        grid-template-columns: repeat(2, 44px);
+        grid-template-rows: 44px 38px;
+        gap: 5px;
+      }
+      .game-screen .touch-controls button { min-width: 38px; min-height: 38px; font-size: 10px; }
+      .game-screen .touch-controls [data-control="fire"] { width: 48px; height: 48px; font-size: 12px; }
+    }
   </style>
 </head>
 <body>
@@ -427,9 +574,8 @@
     <header class="hud">
       <div class="hud-brand"><span class="hud-icon" aria-hidden="true">⛰️</span><span class="hud-name">{{ user["name"] }}</span><span class="hud-game">· Hilltop Havoc</span></div>
       <div class="hud-actions">
-        <button class="secondary hud-help" id="help-button" type="button" aria-label="How to Play">?</button>
-        <button class="secondary" id="open-room-modal-button" type="button" hidden>Room</button>
-        <button class="mute-toggle" id="mute-toggle" type="button" aria-pressed="false" aria-label="Mute sounds">🔊</button>
+        <button class="secondary" id="bot-match-button" type="button">Bot Practice</button>
+        <button class="secondary" id="open-room-modal-button" type="button">Room</button>
         <form action="{{ url_for('logout') }}" method="post"><button class="logout" type="submit">Sign Out</button></form>
       </div>
     </header>
@@ -439,8 +585,6 @@
         <div><h2>⛰️ Hilltop Havoc</h2><p>Knock rivals off the hill, collect falling power-up crates, and be the last player standing. Play online, host a private room, or practice offline against bots.</p></div>
         <div class="game-tile-actions">
           <button class="primary" id="open-game-button" type="button">Play Hilltop Havoc</button>
-          <button class="secondary" id="create-room-button" type="button">Create Private Room</button>
-          <button class="secondary" id="show-join-room-button" type="button">Join Room</button>
         </div>
       </article>
       <div class="practice-prefs">
@@ -452,53 +596,34 @@
         </select>
         <span>Your preference is saved on this device.</span>
       </div>
-      <form class="room-join" id="join-room-form" hidden>
-        <div class="room-join-field">
-          <input id="join-room-code" aria-label="Room code" placeholder="ROOM CODE" maxlength="6" pattern="[A-Za-z0-9]{4,6}" required>
-          <span class="room-join-error" id="join-room-error" role="alert" hidden></span>
-        </div>
-        <button class="secondary" id="join-room-submit" type="submit">Join</button>
-        <button class="secondary" id="scan-room-button" type="button">Scan QR</button>
-      </form>
     </section>
     <section class="app-screen game-screen" id="game-screen" data-game-id="hilltop-havoc" hidden>
     <section class="panel game-panel">
-      <div class="game-heading">
-        <h2>THE HILLTOP ARENA</h2>
-        <div class="arena-tools">
-          <button class="secondary" id="start-match-button" type="button">Join Online Arena</button>
-          <button class="secondary" id="bot-match-button" type="button">Practice vs Bots</button>
-          <button class="secondary" id="back-to-hub-button" type="button">Game Hub</button>
-          <div class="connection"><span class="dot" id="connection-dot"></span><span id="connection-text">Online arena connects when requested</span></div>
-        </div>
-      </div>
       <div class="arena-wrap">
         <canvas id="arena" width="1000" height="540" aria-label="Online or bot cartoon projectile arena"></canvas>
-        <div class="arena-message" id="arena-message">Arena preview ready · practice works offline.</div>
-        <div class="touch-controls" id="touch-controls" hidden aria-label="Touch game controls">
-          <div class="joystick" id="joystick" role="application" aria-label="Move with joystick">
-            <div class="joystick-knob" id="joystick-knob"></div>
-          </div>
-          <div class="action-cluster">
-            <button type="button" data-control="jump" aria-label="Jump">↑<span class="control-label">JUMP</span></button>
-            <button type="button" data-control="fire" aria-label="Fire or hit">FIRE</button>
-            <button type="button" data-control="dash" aria-label="Dash">↠<span class="control-label">DASH</span></button>
-            <button type="button" data-control="ammo" aria-label="Change ammunition">AMMO</button>
-          </div>
+      </div>
+      <div class="visually-hidden" id="arena-message" role="status" aria-live="polite">Arena preview ready · practice works offline.</div>
+      <div class="touch-controls" id="touch-controls" hidden aria-label="Touch game controls">
+        <div class="joystick" id="joystick" role="application" aria-label="Move with joystick">
+          <div class="joystick-knob" id="joystick-knob"></div>
+        </div>
+        <div class="action-cluster">
+          <button type="button" data-control="jump" aria-label="Jump">↑<span class="control-label">JUMP</span></button>
+          <button type="button" data-control="fire" aria-label="Fire or hit">FIRE</button>
+          <button type="button" data-control="dash" aria-label="Dash">↠<span class="control-label">DASH</span></button>
+          <button type="button" data-control="ammo" aria-label="Change ammunition">AMMO</button>
         </div>
       </div>
       <div class="players" id="players"></div>
-      <div class="help">
-        <div>
-          <span class="keyboard-help">Move <span class="key">A</span>/<span class="key">D</span> or <span class="key">←</span>/<span class="key">→</span> · Jump <span class="key">W</span>/<span class="key">Space</span> · Dash <span class="key">Shift</span>/<span class="key">K</span> · Fire <span class="key">F</span>/<span class="key">J</span>/click · Ammo <span class="key">1–3</span>/<span class="key">Q</span>/<span class="key">E</span></span>
-        </div>
+      <div class="game-controls">
         <div class="ammo" aria-label="Choose ammunition">
           <button type="button" data-ammo="snowball" class="selected">1 · Snowball</button>
           <button type="button" data-ammo="bomb">2 · Bomb</button>
           <button type="button" data-ammo="rocket">3 · Rocket</button>
-          <button type="button" class="ability-button" id="dash-button" aria-label="Dash, available with Shift or K">Dash · Shift</button>
+          <button type="button" class="ability-button" id="dash-button" aria-label="Dash">Dash</button>
         </div>
       </div>
+      <div class="connection visually-hidden" aria-live="polite"><span class="dot" id="connection-dot"></span><span id="connection-text">Online arena connects when requested</span></div>
       <div class="rematch" id="rematch-panel">
         <button class="secondary" id="rematch-button" type="button">Ready for a rematch</button>
         <p class="muted" id="rematch-status"></p>
@@ -508,21 +633,35 @@
     <div class="modal-backdrop" id="room-modal" hidden>
       <section class="panel room-card" role="dialog" aria-modal="true" aria-labelledby="room-title">
         <h2 id="room-title">Private Room</h2>
-        <p class="muted" id="room-description">Share this invite with your friends.</p>
-        <div class="room-layout">
-          <div><div class="room-code" id="room-code"></div><div class="room-count" id="room-count"></div></div>
-          <div id="room-qr" role="img" aria-label="QR code for the private room invite"></div>
-          <div class="room-actions">
-            <button class="primary" id="copy-invite-button" type="button">Copy Invite Link</button>
-            <button class="secondary" id="share-invite-button" type="button">Share</button>
-            <button class="secondary" id="close-room-button" type="button">Close</button>
-          </div>
+        <div id="room-menu" class="room-menu">
+          <p class="muted">Create a private match or join with a room code.</p>
+          <button class="primary" id="create-room-button" type="button">Create Private Room</button>
+          <form class="room-join" id="join-room-form">
+            <div class="room-join-field">
+              <input id="join-room-code" aria-label="Room code" placeholder="ROOM CODE" maxlength="6" pattern="[A-Za-z0-9]{4,6}" required>
+              <span class="room-join-error" id="join-room-error" role="alert" hidden></span>
+            </div>
+            <button class="secondary" id="join-room-submit" type="submit">Join</button>
+            <button class="secondary" id="scan-room-button" type="button">Scan QR</button>
+          </form>
         </div>
-        <div class="room-admin" id="room-admin" hidden>
-          <h3>Room Admin · Join requests</h3>
-          <div id="room-requests"></div>
-          <label class="auto-accept"><input id="auto-accept-toggle" type="checkbox"> Auto-accept players</label>
-          <button class="primary" id="room-start-button" type="button" disabled>Start Match</button>
+        <div id="room-details" hidden>
+          <p class="muted" id="room-description">Share this invite with your friends.</p>
+          <div class="room-layout">
+            <div><div class="room-code" id="room-code"></div><div class="room-count" id="room-count"></div></div>
+            <div id="room-qr" role="img" aria-label="QR code for the private room invite"></div>
+            <div class="room-actions">
+              <button class="primary" id="copy-invite-button" type="button">Copy Invite Link</button>
+              <button class="secondary" id="share-invite-button" type="button">Share</button>
+              <button class="secondary" id="close-room-button" type="button">Close</button>
+            </div>
+          </div>
+          <div class="room-admin" id="room-admin" hidden>
+            <h3>Room Admin · Join requests</h3>
+            <div id="room-requests"></div>
+            <label class="auto-accept"><input id="auto-accept-toggle" type="checkbox"> Auto-accept players</label>
+            <button class="primary" id="room-start-button" type="button" disabled>Start Match</button>
+          </div>
         </div>
       </section>
     </div>
@@ -536,15 +675,6 @@
           <video id="qr-scanner-video" autoplay muted playsinline></video>
         </div>
         <p class="qr-scanner-status" id="qr-scanner-status" role="status" aria-live="polite">Point your camera at a room invite QR code.</p>
-      </section>
-    </div>
-    <div class="modal-backdrop how-to-backdrop" id="how-to-modal" hidden>
-      <section class="panel how-to-card" role="dialog" aria-modal="true" aria-labelledby="how-to-title">
-        <h2 id="how-to-title">How to Play</h2>
-        <h3>Objective</h3><p>Knock opponents off the hill and be the last player standing. Collect falling crates for power-ups.</p>
-        <h3>Mobile Controls</h3><p>Use the left thumbstick to move. Tap the right-side buttons to <strong>Fire</strong>, <strong>Jump</strong>, or <strong>Switch Ammo</strong> (Snowball, Bomb, Rocket).</p>
-        <h3>PC Controls</h3><p><strong>Move &amp; jump:</strong> WASD / ASDF / Arrow keys · <strong>Fire:</strong> F / J / Enter or Mouse Click · <strong>Switch ammo:</strong> 1 / 2 / 3 or Q / E</p>
-        <button class="primary" id="dismiss-how-to-button" type="button">Got It / Start</button>
       </section>
     </div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>

@@ -12,11 +12,9 @@
   const rematchButton = document.getElementById("rematch-button");
   const rematchStatus = document.getElementById("rematch-status");
   const botMatchButton = document.getElementById("bot-match-button");
-  const startMatchButton = document.getElementById("start-match-button");
   const touchControls = document.getElementById("touch-controls");
   const joystick = document.getElementById("joystick");
   const joystickKnob = document.getElementById("joystick-knob");
-  const showJoinRoomButton = document.getElementById("show-join-room-button");
   const joinRoomForm = document.getElementById("join-room-form");
   const joinRoomCode = document.getElementById("join-room-code");
   const joinRoomError = document.getElementById("join-room-error");
@@ -41,8 +39,8 @@
   const roomStartButton = document.getElementById("room-start-button");
   const hubScreen = document.getElementById("hub-screen");
   const gameScreen = document.getElementById("game-screen");
-  const howToModal = document.getElementById("how-to-modal");
-  const muteToggle = document.getElementById("mute-toggle");
+  const roomMenu = document.getElementById("room-menu");
+  const roomDetails = document.getElementById("room-details");
   const socketClientScript = document.currentScript && document.currentScript.dataset.socketClientSrc;
   const heldKeys = new Set();
   let state = { status: "waiting", players: [], projectiles: [], explosions: [] };
@@ -77,7 +75,6 @@
   let qrScanPending = false;
   const qrScannerCanvas = document.createElement("canvas");
   const qrScannerContext = qrScannerCanvas.getContext("2d", { willReadFrequently: true });
-  let afterHowTo = null;
   let joystickPointer = null;
   let muted = false;
   let audioContext = null;
@@ -137,17 +134,6 @@
     }
 
     return socketClientLoading;
-  }
-
-  function showHowToBeforeStart(startAction) {
-    if (startAction) afterHowTo = startAction;
-    if (localStorage.getItem("hilltop-havoc-how-to-seen")) {
-      const action = afterHowTo;
-      afterHowTo = null;
-      if (action) action();
-      return;
-    }
-    howToModal.hidden = false;
   }
 
   function observeArcadeSnapshot(previous, next) {
@@ -296,13 +282,8 @@
   }
 
   function updateOnlineButton() {
-    const waitingForPlayers = (mode === "online" || mode === "room") && state.status === "waiting";
-    const canStart = mode === "room"
-      ? Boolean(roomInfo && roomInfo.host && state.players.length >= 2)
-      : connected && state.players.length >= 2;
-    startMatchButton.hidden = !waitingForPlayers || !canStart;
-    startMatchButton.disabled = connecting;
-    startMatchButton.textContent = mode === "room" ? "Start Match" : connected ? "Start Match Now" : "Join Online Arena";
+    botMatchButton.textContent = mode === "bots" ? "Online Arena" : "Bot Practice";
+    botMatchButton.disabled = mode === "room";
   }
 
   function updateMessage() {
@@ -657,6 +638,9 @@
 
   function showRoomJoinError(error) {
     const errorText = error.message || "Could not join that room.";
+    roomMenu.hidden = false;
+    roomDetails.hidden = true;
+    roomModal.hidden = false;
     joinRoomError.textContent = errorText;
     joinRoomError.hidden = false;
     showRoomError(error);
@@ -808,7 +792,6 @@
     }
     roomCode = payload.room_code || roomCode;
     mode = "room";
-    openRoomModalButton.hidden = false;
     roomInfo = payload.room || null;
     if (socket) socket.disconnect();
     connected = true;
@@ -841,8 +824,9 @@
       roomQr.textContent = "QR generator unavailable";
     }
     renderRoomAdmin();
+    roomMenu.hidden = true;
+    roomDetails.hidden = false;
     roomModal.hidden = false;
-    showHowToBeforeStart();
     if (roomPollTimer) clearInterval(roomPollTimer);
     roomPollFailures = 0;
     lastRoomStatePollAt = 0;
@@ -906,7 +890,7 @@
   }
 
   document.getElementById("create-room-button").addEventListener("click", () => {
-    joinPrivateRoom("", true).catch(showRoomError);
+    joinPrivateRoom("", true).catch(showRoomJoinError);
   });
   dashButton.addEventListener("click", fireDash);
   botDifficultySelect.addEventListener("change", () => {
@@ -915,10 +899,6 @@
       connectionText.textContent = `Local practice · ${botDifficultySelect.options[botDifficultySelect.selectedIndex].text}`;
       updateMessage();
     }
-  });
-  showJoinRoomButton.addEventListener("click", () => {
-    joinRoomForm.hidden = !joinRoomForm.hidden;
-    if (!joinRoomForm.hidden) joinRoomCode.focus();
   });
   joinRoomForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -931,10 +911,8 @@
     } catch (error) {
       showRoomJoinError(error);
     } finally {
-      if (!hubScreen.hidden) {
-        joinRoomSubmit.disabled = false;
-        joinRoomSubmit.textContent = "Join";
-      }
+      joinRoomSubmit.disabled = false;
+      joinRoomSubmit.textContent = "Join";
     }
   });
   scanRoomButton.addEventListener("click", openQrScanner);
@@ -946,7 +924,12 @@
     if (event.key === "Escape" && !qrScannerModal.hidden) stopQrScanner();
   });
   document.getElementById("close-room-button").addEventListener("click", () => { roomModal.hidden = true; });
-  openRoomModalButton.addEventListener("click", () => { roomModal.hidden = false; });
+  openRoomModalButton.addEventListener("click", () => {
+    roomMenu.hidden = Boolean(roomInfo);
+    roomDetails.hidden = !roomInfo;
+    roomModal.hidden = false;
+    if (!roomInfo) joinRoomCode.focus();
+  });
   document.getElementById("copy-invite-button").addEventListener("click", async (event) => {
     try {
       await navigator.clipboard.writeText(location.href);
@@ -966,32 +949,12 @@
   autoAcceptToggle.addEventListener("change", () => {
     roomRequest("auto_accept", { enabled: autoAcceptToggle.checked }).catch(showRoomError);
   });
-  const startPrivateMatch = () => showHowToBeforeStart(
-    () => roomRequest("start").catch(showRoomError),
-  );
+  const startPrivateMatch = () => roomRequest("start").catch(showRoomError);
   roomStartButton.addEventListener("click", startPrivateMatch);
-  document.getElementById("help-button").addEventListener("click", () => { howToModal.hidden = false; });
-  document.getElementById("dismiss-how-to-button").addEventListener("click", () => {
-    localStorage.setItem("hilltop-havoc-how-to-seen", "1");
-    howToModal.hidden = true;
-    const action = afterHowTo;
-    afterHowTo = null;
-    if (action) action();
-  });
   document.getElementById("open-game-button").addEventListener("click", () => {
     hubScreen.hidden = true;
     gameScreen.hidden = false;
-    showHowToBeforeStart(connectOnline);
-  });
-  document.getElementById("back-to-hub-button").addEventListener("click", () => {
-    gameScreen.hidden = true;
-    hubScreen.hidden = false;
-  });
-  muteToggle.addEventListener("click", () => {
-    muted = !muted;
-    muteToggle.setAttribute("aria-pressed", String(muted));
-    muteToggle.setAttribute("aria-label", muted ? "Enable sounds" : "Mute sounds");
-    muteToggle.textContent = muted ? "🔇 Muted" : "🔊 Sound";
+    connectOnline();
   });
 
   window.addEventListener("keydown", keyDown);
@@ -1088,29 +1051,20 @@
     if (event.pointerType === "mouse" && event.button === 0) fireSelectedWeapon();
   });
   botMatchButton.addEventListener("click", () => {
+    if (mode === "room") return;
     if (mode === "bots") {
       mode = "online";
       localHuman = null;
       state = { status: "waiting", players: [], projectiles: [], explosions: [] };
       onlineState = state;
-      botMatchButton.textContent = "Practice vs Bots";
+      hubScreen.hidden = true;
+      gameScreen.hidden = false;
       renderPlayers();
       updateMessage();
       connectOnline();
       return;
     }
-    showHowToBeforeStart(startLocalBotMatch);
-  });
-  startMatchButton.addEventListener("click", () => {
-    if (mode === "room") {
-      startPrivateMatch();
-      return;
-    }
-    if (connected && socket && mode === "online") {
-      socket.emit("start_match");
-    } else if (mode === "online") {
-      connectOnline();
-    }
+    startLocalBotMatch();
   });
   rematchButton.addEventListener("click", () => {
     if (mode === "bots") {
@@ -1148,6 +1102,8 @@
 
   function startLocalBotMatch() {
     mode = "bots";
+    hubScreen.hidden = true;
+    gameScreen.hidden = false;
     connectionDot.classList.remove("online");
     connectionText.textContent = `Local practice · ${botDifficultySelect.options[botDifficultySelect.selectedIndex].text}`;
     localTime = 0;
@@ -1170,7 +1126,6 @@
       projectiles: [],
       explosions: [],
     };
-    botMatchButton.textContent = "Return to Online Arena";
     lastFrameTime = performance.now();
     renderPlayers();
     updateMessage();
@@ -1834,7 +1789,6 @@
     joinPrivateRoom(pendingCode).catch((error) => {
       gameScreen.hidden = true;
       hubScreen.hidden = false;
-      joinRoomForm.hidden = false;
       joinRoomCode.value = normalizeRoomCode(pendingCode);
       showRoomJoinError(error);
     });
