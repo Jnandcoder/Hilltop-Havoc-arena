@@ -737,14 +737,18 @@ def private_room_action(room_code):
         if action not in {"join", "state", "input", "attack", "dash", "start", "rematch", "approve", "decline", "auto_accept"}:
             return room_response_error("Choose a valid room action.", 400)
         existing = reference.get()
-        if not isinstance(existing, dict) or not isinstance(existing.get("players"), dict):
+        if not isinstance(existing, dict) or not existing.get("roomCode"):
             return room_response_error("Room not found or expired.", 404)
+        existing.setdefault("players", {})
 
         if action == "join":
             result = {"error": None}
 
             def submit_request(room):
                 result["error"] = None
+                if not isinstance(room, dict):
+                    return room
+                room.setdefault("players", {})
                 requests = room.setdefault("requests", {})
                 if user["id"] in room["players"]:
                     return room

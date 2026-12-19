@@ -271,8 +271,18 @@ class OnlineArenaTests(unittest.TestCase):
 
     def test_room_join_supports_both_route_formats_and_normalizes_room_code(self):
         browser = self.create_account(0)
-        self.firebase_data["/rooms/94FUV"] = {"status": "waiting", "players": {}, "requests": {}}
-        self.firebase_data["/rooms/AB123"] = {"status": "waiting", "players": {}, "requests": {}}
+        self.firebase_data["/rooms/94FUV"] = {
+            "roomCode": "94FUV",
+            "status": "waiting",
+            "players": {},
+            "requests": {},
+        }
+        self.firebase_data["/rooms/AB123"] = {
+            "roomCode": "AB123",
+            "status": "waiting",
+            "players": {},
+            "requests": {},
+        }
 
         path_response = browser.post("/api/room/94fuv")
         body_response = browser.post(
@@ -294,10 +304,28 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertIn("uid-0", self.firebase_data["/rooms/94FUV"]["requests"])
         self.assertIn("uid-0", self.firebase_data["/rooms/AB123"]["requests"])
 
+    def test_room_join_initializes_players_when_firebase_omits_empty_map(self):
+        browser = self.create_account(0)
+        self.firebase_data["/rooms/EMPTY1"] = {
+            "roomCode": "EMPTY1",
+            "status": "waiting",
+            "requests": {},
+        }
+
+        response = browser.post("/api/room/EMPTY1", json={"action": "join"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.firebase_data["/rooms/EMPTY1"]["players"], {})
+        self.assertEqual(
+            self.firebase_data["/rooms/EMPTY1"]["requests"]["uid-0"]["status"],
+            "pending",
+        )
+
     def test_room_join_reports_missing_and_full_rooms(self):
         browser = self.create_account(0)
         missing = browser.post("/api/room/join", json={"roomCode": "expired"})
         self.firebase_data["/rooms/FULL1"] = {
+            "roomCode": "FULL1",
             "status": "waiting",
             "players": {f"player-{index}": {} for index in range(6)},
             "requests": {},
@@ -312,6 +340,7 @@ class OnlineArenaTests(unittest.TestCase):
     def test_room_join_adds_player_directly_when_auto_accept_is_enabled(self):
         browser = self.create_account(0)
         self.firebase_data["/rooms/AUTO1"] = {
+            "roomCode": "AUTO1",
             "status": "waiting",
             "autoAccept": True,
             "players": {},
@@ -341,6 +370,7 @@ class OnlineArenaTests(unittest.TestCase):
             "rematch": False,
         }
         self.firebase_data["/rooms/DASH1"] = {
+            "roomCode": "DASH1",
             "status": "playing",
             "hostId": "uid-0",
             "players": {"uid-0": player},
