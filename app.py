@@ -299,7 +299,10 @@ def room_reference(room_code):
 
 def mutate_room_state(room_code, operation):
     def update_room(current):
-        if not isinstance(current, dict) or not isinstance(current.get("players"), dict):
+        if not isinstance(current, dict):
+            return current
+        current.setdefault("players", {})
+        if not isinstance(current["players"], dict):
             return current
         with match_lock:
             load_match_state(current)
@@ -694,13 +697,30 @@ def create_private_room():
                 createdAt=int(time.time() * 1000),
                 tickAt=time.time(),
             )
-            created = room_reference(room_code).transaction(
+            reference = room_reference(room_code)
+            created = reference.transaction(
                 lambda current: initial if current is None else current
             )
             if isinstance(created, dict) and created.get("roomCode") == room_code:
                 state = join_room_state(room_code, user)
-                if state:
-                    return jsonify({"room_code": room_code, **room_response_state(state, user)})
+                if state is None:
+                    return room_response_error(
+                        "Room creation failed: Firebase created the room but did not return state after adding the host.",
+                        500,
+                    )
+                persisted = reference.get()
+                players = persisted.get("players") if isinstance(persisted, dict) else None
+                if (
+                    not isinstance(persisted, dict)
+                    or persisted.get("roomCode") != room_code
+                    or not isinstance(players, dict)
+                    or user["id"] not in players
+                ):
+                    return room_response_error(
+                        "Room creation failed: Firebase did not persist the room code and host player.",
+                        500,
+                    )
+                return jsonify({"room_code": room_code, **room_response_state(persisted, user)})
         return room_response_error("Could not reserve a unique room code. Try again.", 503)
     except (FirebaseError, RequestException, FirebaseConfigurationError):
         app.logger.exception("Could not create a Firebase private room.")
@@ -737,19 +757,26 @@ def private_room_action(room_code):
         if action not in {"join", "state", "input", "attack", "dash", "start", "rematch", "approve", "decline", "auto_accept"}:
             return room_response_error("Choose a valid room action.", 400)
         existing = reference.get()
-        if not isinstance(existing, dict) or not existing.get("roomCode"):
-            return room_response_error("Room not found or expired.", 404)
+        if not isinstance(existing, dict) or not any(key in existing for key in ("roomCode", "hostId")):
+            return room_response_error("Room does not exist in database", 404)
         existing.setdefault("players", {})
+        existing.setdefault("status", "waiting")
 
         if action == "join":
-            result = {"error": None}
+            result = {"error": None, "status": 409}
 
             def submit_request(room):
                 result["error"] = None
+                result["status"] = 409
                 if not isinstance(room, dict):
                     return room
                 room.setdefault("players", {})
+                room.setdefault("status", "waiting")
                 requests = room.setdefault("requests", {})
+                if room.get("status") == "finished":
+                    result["error"] = "Room match already ended"
+                    result["status"] = 410
+                    return room
                 if user["id"] in room["players"]:
                     return room
                 old_request = requests.get(user["id"])
@@ -775,7 +802,7 @@ def private_room_action(room_code):
 
             state = reference.transaction(submit_request)
             if result["error"]:
-                return room_response_error(result["error"], 409)
+                return room_response_error(result["error"], result["status"])
             if legacy_join:
                 return jsonify({"ok": True, "status": "pending", "roomCode": room_code})
             return jsonify({"room_code": room_code, **room_response_state(state, user)})

@@ -518,6 +518,24 @@
     message.textContent = error.message || "Could not join that room.";
   }
 
+  function normalizeRoomCode(value) {
+    const text = String(value || "").trim();
+    if (!text) return "";
+
+    let code = text;
+    if (/[?&]room=/i.test(text) || /^[a-z][a-z\d+.-]*:\/\//i.test(text)) {
+      try {
+        code = new URL(text, location.href).searchParams.get("room") || text;
+      } catch (error) {
+        code = text;
+      }
+    } else {
+      const match = text.match(/[A-Z0-9]{4,6}/i);
+      if (match) code = match[0];
+    }
+    return code.trim().toUpperCase();
+  }
+
   async function roomRequest(action, data = {}) {
     const response = await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
       method: "POST",
@@ -539,7 +557,7 @@
   }
 
   async function joinRoom(code, create = false) {
-    roomCode = (code || "").trim().toUpperCase();
+    roomCode = normalizeRoomCode(code);
     const response = create
       ? await fetch("/api/rooms", { method: "POST", credentials: "same-origin" })
       : await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
@@ -549,7 +567,12 @@
         body: JSON.stringify({ action: "join" }),
       });
     const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || "Could not create or join room.");
+    if (!response.ok) {
+      if (!create) {
+        console.error("Private room join failed", { code: roomCode, response: payload });
+      }
+      throw new Error(payload.error || "Could not create or join room.");
+    }
     roomCode = payload.room_code || roomCode;
     mode = "room";
     openRoomModalButton.hidden = false;

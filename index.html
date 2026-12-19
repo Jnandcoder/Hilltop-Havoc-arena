@@ -518,7 +518,7 @@
   </main>
   {% if not user %}
   <script>
-    const invitedRoom = new URLSearchParams(location.search).get("room");
+    const invitedRoom = (new URLSearchParams(location.search).get("room") || "").trim().toUpperCase();
     if (invitedRoom && /^[A-Za-z0-9]{4,6}$/.test(invitedRoom)) {
       sessionStorage.setItem("hilltop-havoc-room", invitedRoom);
     }

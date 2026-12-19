@@ -304,11 +304,10 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertIn("uid-0", self.firebase_data["/rooms/94FUV"]["requests"])
         self.assertIn("uid-0", self.firebase_data["/rooms/AB123"]["requests"])
 
-    def test_room_join_initializes_players_when_firebase_omits_empty_map(self):
+    def test_room_join_initializes_missing_players_and_status_from_host_id(self):
         browser = self.create_account(0)
         self.firebase_data["/rooms/EMPTY1"] = {
-            "roomCode": "EMPTY1",
-            "status": "waiting",
+            "hostId": "uid-host",
             "requests": {},
         }
 
@@ -316,6 +315,7 @@ class OnlineArenaTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.firebase_data["/rooms/EMPTY1"]["players"], {})
+        self.assertEqual(self.firebase_data["/rooms/EMPTY1"]["status"], "waiting")
         self.assertEqual(
             self.firebase_data["/rooms/EMPTY1"]["requests"]["uid-0"]["status"],
             "pending",
@@ -333,9 +333,23 @@ class OnlineArenaTests(unittest.TestCase):
         full = browser.post("/api/room/FULL1")
 
         self.assertEqual(missing.status_code, 404)
-        self.assertEqual(missing.json, {"error": "Room not found or expired."})
+        self.assertEqual(missing.json, {"error": "Room does not exist in database"})
         self.assertEqual(full.status_code, 409)
         self.assertEqual(full.json, {"error": "That room is full."})
+
+    def test_room_join_reports_ended_match(self):
+        browser = self.create_account(0)
+        self.firebase_data["/rooms/ENDED1"] = {
+            "roomCode": "ENDED1",
+            "status": "finished",
+            "players": {},
+            "requests": {},
+        }
+
+        response = browser.post("/api/room/ENDED1", json={"action": "join"})
+
+        self.assertEqual(response.status_code, 410)
+        self.assertEqual(response.json, {"error": "Room match already ended"})
 
     def test_room_join_adds_player_directly_when_auto_accept_is_enabled(self):
         browser = self.create_account(0)
@@ -507,6 +521,8 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertEqual(len(room_code), 5)
         self.assertEqual(len(payload["state"]["players"]), 1)
         self.assertIn(room_path, self.firebase_data)
+        self.assertEqual(self.firebase_data[room_path]["roomCode"], room_code)
+        self.assertIn("uid-0", self.firebase_data[room_path]["players"])
 
         joined = guest.post(
             f"/api/room/{room_code.lower()}",
@@ -539,6 +555,41 @@ class OnlineArenaTests(unittest.TestCase):
         )
         self.assertEqual(attacked.status_code, 200)
         self.assertEqual(self.firebase_data[room_path]["projectiles"][0]["kind"], "bomb")
+
+    def test_room_creation_recovers_when_firebase_omits_empty_players(self):
+        creator = self.create_account(0)
+
+        def firebase_room_reference(room_code):
+            reference = FakeDatabaseReference(self.firebase_data, f"/rooms/{room_code}")
+            transaction = reference.transaction
+
+            def transaction_without_empty_players(update):
+                def omit_empty_players(current):
+                    updated = update(current)
+                    if isinstance(updated, dict) and updated.get("players") == {}:
+                        updated.pop("players")
+                    return updated
+
+                return transaction(omit_empty_players)
+
+            reference.transaction = transaction_without_empty_players
+            return reference
+
+        with patch.object(game, "room_reference", side_effect=firebase_room_reference):
+            response = creator.post("/api/rooms")
+
+        self.assertEqual(response.status_code, 200)
+        room_code = response.get_json()["room_code"]
+        self.assertIn("uid-0", self.firebase_data[f"/rooms/{room_code}"]["players"])
+
+    def test_room_creation_returns_error_when_host_cannot_be_added(self):
+        creator = self.create_account(0)
+
+        with patch.object(game, "join_room_state", return_value=None):
+            response = creator.post("/api/rooms")
+
+        self.assertEqual(response.status_code, 500)
+        self.assertIn("did not return state after adding the host", response.json["error"])
 
     def test_private_room_auto_accept_and_six_player_capacity(self):
         creator = self.create_account(0)
