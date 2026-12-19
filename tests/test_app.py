@@ -200,7 +200,7 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest.data)["display"], "standalone")
         self.assertEqual(worker.status_code, 200)
         self.assertEqual(worker.headers["Service-Worker-Allowed"], "/")
-        self.assertIn(b"hilltop-havoc-v5", worker.data)
+        self.assertIn(b"hilltop-havoc-v6", worker.data)
         self.assertIn(b"self.skipWaiting()", worker.data)
         self.assertIn(b"self.clients.claim()", worker.data)
         self.assertEqual(offline.status_code, 200)
@@ -327,6 +327,59 @@ class OnlineArenaTests(unittest.TestCase):
             "accepted",
         )
 
+    def test_private_room_dash_moves_player_and_enforces_cooldown(self):
+        browser = self.create_account(0)
+        player = {
+            "id": "uid-0",
+            "name": "Rival0",
+            "slot": 0,
+            "x": 400,
+            "y": game.FLOOR_Y,
+            "facing": 1,
+            "health": 100,
+            "alive": True,
+            "rematch": False,
+        }
+        self.firebase_data["/rooms/DASH1"] = {
+            "status": "playing",
+            "hostId": "uid-0",
+            "players": {"uid-0": player},
+            "requests": {},
+            "projectiles": [],
+            "explosions": [],
+            "winner": None,
+            "next_projectile_id": 1,
+        }
+
+        first_dash = browser.post("/api/room/DASH1", json={"action": "dash"})
+        second_dash = browser.post("/api/room/DASH1", json={"action": "dash"})
+
+        self.assertEqual(first_dash.status_code, 200)
+        self.assertEqual(first_dash.json["state"]["players"][0]["x"], 496)
+        self.assertTrue(first_dash.json["state"]["players"][0]["dashing"])
+        self.assertEqual(second_dash.status_code, 409)
+        self.assertIn("recharging", second_dash.json["error"])
+
+    def test_dash_invulnerability_blocks_bomb_damage(self):
+        player = {
+            "id": "player",
+            "x": 400,
+            "y": game.FLOOR_Y,
+            "facing": 1,
+            "health": 100,
+            "alive": True,
+            "dash_ready_at": 0,
+        }
+        self.assertTrue(game.dash_player(player, now=100))
+        with game.match_lock:
+            game.match["players"] = {"player": player}
+            game.match["explosions"] = []
+
+        with patch.object(game.time, "time", return_value=100.1):
+            game.explode({"owner": "opponent", "x": player["x"], "y": player["y"] - 26})
+
+        self.assertEqual(player["health"], 100)
+
     def test_leader_lease_is_exclusive_and_expires(self):
         with patch.object(game, "SERVER_INSTANCE_ID", "first-instance"):
             self.assertTrue(game.renew_leader_lease())
@@ -345,6 +398,9 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertIn(b"class=\"page authenticated\"", game_hub.data)
         self.assertIn(b"Game Hub", game_hub.data)
         self.assertIn(b"How to Play", game_hub.data)
+        self.assertIn(b"bot-difficulty", game_hub.data)
+        self.assertIn(b"Dash", game_hub.data)
+        self.assertIn(b"ARCADE UPDATE", game_hub.data)
         browsers[0].post("/logout")
         bad_login = browsers[0].post(
             "/auth",

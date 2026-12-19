@@ -21,6 +21,9 @@
   const joinRoomCode = document.getElementById("join-room-code");
   const joinRoomError = document.getElementById("join-room-error");
   const joinRoomSubmit = document.getElementById("join-room-submit");
+  const botDifficultySelect = document.getElementById("bot-difficulty");
+  const dashButton = document.getElementById("dash-button");
+  const dashTouchButton = document.querySelector('[data-control="dash"]');
   const roomModal = document.getElementById("room-modal");
   const roomCodeLabel = document.getElementById("room-code");
   const roomDescription = document.getElementById("room-description");
@@ -68,8 +71,16 @@
   let powerups = [];
   let shake = 0;
   let nextPowerupAt = 12;
+  let dashCooldownTimer = null;
 
   const LOCAL_TICK_SECONDS = 1 / 60;
+  const DASH_COOLDOWN_SECONDS = 3;
+  const DASH_INVULNERABILITY_SECONDS = 0.28;
+  const BOT_DIFFICULTIES = {
+    standard: { thinkMin: 0.65, thinkJitter: 0.3, fireMin: 2.2, fireJitter: 0.8, aim: 0.24, jump: 0.4, bomb: 0.12, dodge: 0 },
+    hard: { thinkMin: 0.32, thinkJitter: 0.16, fireMin: 1.45, fireJitter: 0.55, aim: 0.12, jump: 0.62, bomb: 0.28, dodge: 0.32 },
+    brutal: { thinkMin: 0.2, thinkJitter: 0.1, fireMin: 0.9, fireJitter: 0.35, aim: 0.055, jump: 0.78, bomb: 0.48, dodge: 0.8 },
+  };
   const LOCAL_FLOOR_Y = 458;
   const LOCAL_PLATFORMS = [[265, 405, 365], [430, 570, 315], [595, 735, 365]];
   const LOCAL_AMMUNITION = {
@@ -79,6 +90,10 @@
   };
   const AMMO_ORDER = ["snowball", "bomb", "rocket"];
   const TOUCH_DEVICE = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+  const savedDifficulty = localStorage.getItem("hilltop-havoc-difficulty");
+  if (Object.prototype.hasOwnProperty.call(BOT_DIFFICULTIES, savedDifficulty)) {
+    botDifficultySelect.value = savedDifficulty;
+  }
   const previewPlayers = [
     makeLocalPlayer("preview-human", "You", 0, 160, false),
     makeLocalPlayer("preview-bot-1", "Bot 1", 1, 500, true),
@@ -283,7 +298,7 @@
           ? "You’re out! Start another bot match whenever you’re ready."
           : `${state.winner || "You"} wins the hill!`;
       } else {
-        message.textContent = "Practice match · Bots can target each other too.";
+        message.textContent = `${botDifficultySelect.options[botDifficultySelect.selectedIndex].text} practice · Bots hunt the whole arena.`;
       }
     } else if (mode === "room" && roomInfo && roomInfo.request_status === "pending") {
       message.textContent = "Waiting for room host to approve...";
@@ -400,6 +415,7 @@
     if (key === "KeyQ") cycleAmmo(-1);
     if (key === "KeyE") cycleAmmo(1);
     if (key === "KeyF" || key === "KeyJ" || key === "Enter") fireSelectedWeapon();
+    if (key === "ShiftLeft" || key === "ShiftRight" || key === "KeyK") fireDash();
   }
 
   function keyUp(event) {
@@ -418,6 +434,62 @@
     }
   }
 
+  function fireDash() {
+    if (dashButton.disabled) return;
+    if (mode === "bots") {
+      if (!localHuman || !dashLocalPlayer(localHuman)) return;
+      playSound("dash");
+      startDashCooldown();
+    } else if (mode === "room") {
+      roomRequest("dash")
+        .then(() => {
+          playSound("dash");
+          startDashCooldown();
+        })
+        .catch(showRoomError);
+    } else if (connected && socket) {
+      socket.emit("dash", (dashed) => {
+        if (!dashed) return;
+        playSound("dash");
+        startDashCooldown();
+      });
+    }
+  }
+
+  function startDashCooldown() {
+    const readyAt = performance.now() + DASH_COOLDOWN_SECONDS * 1000;
+    dashButton.disabled = true;
+    dashTouchButton.disabled = true;
+    if (dashCooldownTimer) window.clearTimeout(dashCooldownTimer);
+
+    const updateCooldown = () => {
+      const secondsLeft = Math.ceil((readyAt - performance.now()) / 1000);
+      if (secondsLeft <= 0) {
+        dashButton.disabled = false;
+        dashButton.textContent = "Dash · Shift";
+        dashTouchButton.disabled = false;
+        dashCooldownTimer = null;
+        return;
+      }
+      dashButton.textContent = `Dash · ${secondsLeft}s`;
+      dashCooldownTimer = window.setTimeout(updateCooldown, 150);
+    };
+    updateCooldown();
+  }
+
+  function dashLocalPlayer(player, direction = 0) {
+    if (!player || !player.alive || localTime < (player.dashReadyAt || 0)) return false;
+    const inputDirection = Number(player.input.right) - Number(player.input.left);
+    const dashDirection = direction || inputDirection || player.facing;
+    player.facing = dashDirection < 0 ? -1 : 1;
+    player.x = Math.max(24, Math.min(976, player.x + player.facing * 96));
+    player.dashReadyAt = localTime + DASH_COOLDOWN_SECONDS;
+    player.invulnerableUntil = localTime + DASH_INVULNERABILITY_SECONDS;
+    spawnParticles(player.x - player.facing * 28, player.y - 20, "#b8e9ff", 14);
+    shake = Math.max(shake, 3);
+    return true;
+  }
+
   function cycleAmmo(direction) {
     const index = AMMO_ORDER.indexOf(selectedAmmo);
     setAmmo(AMMO_ORDER[(index + direction + AMMO_ORDER.length) % AMMO_ORDER.length]);
@@ -428,7 +500,7 @@
     if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
     if (audioContext.state === "suspended") audioContext.resume();
     const now = audioContext.currentTime;
-    const notes = { jump: [440, 660], throw: [260, 420], hit: [180, 110], explosion: [120, 65], win: [523, 659, 784] };
+    const notes = { jump: [440, 660], throw: [260, 420], dash: [310, 620], hit: [180, 110], explosion: [120, 65], win: [523, 659, 784] };
     (notes[kind] || notes.hit).forEach((frequency, index) => {
       const oscillator = audioContext.createOscillator();
       const gain = audioContext.createGain();
@@ -564,6 +636,14 @@
   document.getElementById("create-room-button").addEventListener("click", () => {
     joinRoom("", true).catch(showRoomError);
   });
+  dashButton.addEventListener("click", fireDash);
+  botDifficultySelect.addEventListener("change", () => {
+    localStorage.setItem("hilltop-havoc-difficulty", botDifficultySelect.value);
+    if (mode === "bots") {
+      connectionText.textContent = `Local practice · ${botDifficultySelect.options[botDifficultySelect.selectedIndex].text}`;
+      updateMessage();
+    }
+  });
   showJoinRoomButton.addEventListener("click", () => {
     joinRoomForm.hidden = !joinRoomForm.hidden;
     if (!joinRoomForm.hidden) joinRoomCode.focus();
@@ -682,6 +762,15 @@
         button.textContent = selectedAmmo.toUpperCase();
       });
       button.addEventListener("pointerup", () => { button.textContent = "AMMO"; });
+    } else if (control === "dash") {
+      button.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        fireDash();
+      });
+      button.addEventListener("click", (event) => {
+        if (event.detail === 0) fireDash();
+      });
     }
   });
   joystick.addEventListener("pointerdown", (event) => {
@@ -772,9 +861,11 @@
       on_ground: true,
       input: { left: false, right: false, jump: false },
       cooldownUntil: 0,
+      dashReadyAt: 0,
+      invulnerableUntil: 0,
       isBot,
-      nextThinkAt: 1.1 + Math.random() * 0.6,
-      nextFireAt: 2 + Math.random() * 0.8,
+      nextThinkAt: 0.3 + Math.random() * 0.2,
+      nextFireAt: 1 + Math.random() * 0.6,
       targetId: null,
     };
   }
@@ -782,7 +873,7 @@
   function startLocalBotMatch() {
     mode = "bots";
     connectionDot.classList.remove("online");
-    connectionText.textContent = "Local practice";
+    connectionText.textContent = `Local practice · ${botDifficultySelect.options[botDifficultySelect.selectedIndex].text}`;
     localTime = 0;
     localAccumulator = 0;
     heldKeys.clear();
@@ -821,7 +912,8 @@
 
   function updateBot(bot) {
     if (localTime < bot.nextThinkAt) return;
-    bot.nextThinkAt = localTime + 0.55 + Math.random() * 0.4;
+    const difficulty = BOT_DIFFICULTIES[botDifficultySelect.value] || BOT_DIFFICULTIES.hard;
+    bot.nextThinkAt = localTime + difficulty.thinkMin + Math.random() * difficulty.thinkJitter;
     const target = nearestOpponent(bot);
     if (!target) {
       bot.input = { left: false, right: false, jump: false };
@@ -832,15 +924,28 @@
     const horizontalDistance = target.x - bot.x;
     bot.input.left = horizontalDistance < -105;
     bot.input.right = horizontalDistance > 105;
-    bot.input.jump = target.y < bot.y - 42 && bot.on_ground && Math.random() < 0.45;
+    bot.input.jump = target.y < bot.y - 42 && bot.on_ground && Math.random() < difficulty.jump;
+
+    const incoming = state.projectiles.find((projectile) =>
+      projectile.owner !== bot.id &&
+      Math.abs(projectile.y - (bot.y - 26)) < 58 &&
+      Math.abs(projectile.x - bot.x) < 120 &&
+      Math.sign(projectile.vx) === Math.sign(bot.x - projectile.x)
+    );
+    if (incoming && Math.random() < difficulty.dodge) {
+      dashLocalPlayer(bot, incoming.x < bot.x ? 1 : -1);
+    }
 
     if (localTime >= bot.nextFireAt) {
       const currentTarget = state.players.find((player) => player.id === bot.targetId && player.alive);
       if (currentTarget) {
-        const kind = Math.random() < 0.8 ? "snowball" : "rocket";
-        fireLocalProjectile(bot, kind, currentTarget, (Math.random() - 0.5) * 0.24);
+        const distance = Math.hypot(currentTarget.x - bot.x, currentTarget.y - bot.y);
+        const kind = distance < 260 && Math.random() < difficulty.bomb
+          ? "bomb"
+          : Math.random() < 0.65 ? "rocket" : "snowball";
+        fireLocalProjectile(bot, kind, currentTarget, (Math.random() - 0.5) * difficulty.aim);
       }
-      bot.nextFireAt = localTime + 2.7 + Math.random() * 1.1;
+      bot.nextFireAt = localTime + difficulty.fireMin + Math.random() * difficulty.fireJitter;
     }
   }
 
@@ -879,7 +984,7 @@
 
   function damageLocalPlayers(projectile, radius, centerX, centerY) {
     state.players.forEach((player) => {
-      if (!player.alive || player.id === projectile.owner) return;
+      if (!player.alive || player.id === projectile.owner || player.invulnerableUntil > localTime) return;
       const distance = Math.hypot(player.x - centerX, player.y - 26 - centerY);
       if (distance <= radius) {
         const damage = player.shieldUntil > localTime ? Math.ceil(projectile.damage / 2) : projectile.damage;
@@ -968,7 +1073,11 @@
       }
 
       const hitPlayer = state.players.find((player) => {
-        if (!player.alive || (player.id === projectile.owner && projectile.age < 0.3)) return false;
+        if (
+          !player.alive ||
+          player.invulnerableUntil > localTime ||
+          player.id === projectile.owner && projectile.age < 0.3
+        ) return false;
         return Math.hypot(player.x - projectile.x, player.y - 26 - projectile.y) < projectile.radius + 17;
       });
       if (hitPlayer) {
@@ -1129,6 +1238,14 @@
       ctx.restore();
       ctx.globalAlpha = 1;
       return;
+    }
+
+    if (player.dashing || mode === "bots" && player.invulnerableUntil > localTime) {
+      ctx.strokeStyle = "rgba(181, 232, 255, .9)";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(x, bottom - 25, 30, 0, Math.PI * 2);
+      ctx.stroke();
     }
 
     ctx.fillStyle = "#34405b";

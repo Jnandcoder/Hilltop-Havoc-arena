@@ -284,6 +284,9 @@ AMMUNITION = {
     "bomb": {"speed": 6, "damage": 38, "radius": 85, "life": 1.25, "cooldown": 1.0},
     "rocket": {"speed": 13, "damage": 28, "radius": 7, "life": 1.5, "cooldown": 0.85},
 }
+DASH_DISTANCE = 96
+DASH_COOLDOWN_SECONDS = 3.0
+DASH_INVULNERABILITY_SECONDS = 0.28
 
 
 def match_reference():
@@ -346,7 +349,21 @@ def add_room_player(room, user):
         "rematch": False,
         "input": {"left": False, "right": False, "jump": False},
         "cooldown_until": 0,
+        "dash_ready_at": 0,
+        "invulnerable_until": 0,
     }
+    return True
+
+
+def dash_player(player, now=None):
+    now = time.time() if now is None else now
+    if not player.get("alive", True) or now < player.get("dash_ready_at", 0):
+        return False
+
+    direction = -1 if player.get("facing", 1) < 0 else 1
+    player["x"] = max(24, min(WIDTH - 24, player["x"] + direction * DASH_DISTANCE))
+    player["dash_ready_at"] = now + DASH_COOLDOWN_SECONDS
+    player["invulnerable_until"] = now + DASH_INVULNERABILITY_SECONDS
     return True
 
 
@@ -396,6 +413,7 @@ def public_state(state=None):
                 "health": player["health"],
                 "alive": player["alive"],
                 "rematch": player["rematch"],
+                "dashing": player.get("invulnerable_until", 0) > time.time(),
             }
             for player in sorted(state.get("players", {}).values(), key=lambda item: item["slot"])
         ],
@@ -449,6 +467,8 @@ def reset_players():
             rematch=False,
             input={"left": False, "right": False, "jump": False},
             cooldown_until=0,
+            dash_ready_at=0,
+            invulnerable_until=0,
         )
 
 
@@ -472,7 +492,11 @@ def explode(projectile):
         {"x": projectile["x"], "y": projectile["y"], "radius": radius, "life": 0.35}
     )
     for player in match["players"].values():
-        if not player["alive"] or player["id"] == projectile["owner"]:
+        if (
+            not player["alive"]
+            or player.get("invulnerable_until", 0) > time.time()
+            or player["id"] == projectile["owner"]
+        ):
             continue
         distance = ((player["x"] - projectile["x"]) ** 2 + (player["y"] - 26 - projectile["y"]) ** 2) ** 0.5
         if distance <= radius:
@@ -541,6 +565,7 @@ def update_game():
         for player in match["players"].values():
             if (
                 not player["alive"]
+                or player.get("invulnerable_until", 0) > time.time()
                 or player["id"] == projectile["owner"] and projectile["age"] < 0.3
             ):
                 continue
@@ -709,7 +734,7 @@ def private_room_action(room_code):
     try:
         reference = room_reference(room_code)
         action = data.get("action", "join")
-        if action not in {"join", "state", "input", "attack", "start", "rematch", "approve", "decline", "auto_accept"}:
+        if action not in {"join", "state", "input", "attack", "dash", "start", "rematch", "approve", "decline", "auto_accept"}:
             return room_response_error("Choose a valid room action.", 400)
         existing = reference.get()
         if not isinstance(existing, dict) or not isinstance(existing.get("players"), dict):
@@ -796,6 +821,8 @@ def private_room_action(room_code):
         if action == "start" and existing.get("hostId") != user["id"]:
             return room_response_error("Only the room host can start the match.", 403)
 
+        dash_result = {"dashed": None}
+
         def action_operation():
             player = match["players"].get(user["id"])
             if player is None:
@@ -812,6 +839,11 @@ def private_room_action(room_code):
                 for key in ("left", "right", "jump"):
                     player["input"][key] = data.get(key) is True
                 return True
+            if action == "dash":
+                if match.get("status") != "playing" or not player["alive"]:
+                    return False
+                dash_result["dashed"] = dash_player(player)
+                return dash_result["dashed"]
             if action == "attack":
                 kind = data.get("kind")
                 now = time.time()
@@ -857,6 +889,8 @@ def private_room_action(room_code):
         state = mutate_room_state(room_code, action_operation)
         if not state:
             return room_response_error("That private room does not exist.", 404)
+        if action == "dash" and not dash_result["dashed"]:
+            return room_response_error("Dodge is recharging or unavailable.", 409)
         updated_room = reference.get() or state
         return jsonify(room_response_state(updated_room, user))
     except (FirebaseError, RequestException, FirebaseConfigurationError):
@@ -978,6 +1012,8 @@ def on_connect(auth=None):
             "rematch": False,
             "input": {"left": False, "right": False, "jump": False},
             "cooldown_until": 0,
+            "dash_ready_at": 0,
+            "invulnerable_until": 0,
         }
         if len(match["players"]) == 3:
             start_match()
@@ -1114,6 +1150,29 @@ def on_attack(data):
         return True
 
     mutate_match_state(add_projectile)
+
+
+@socketio.on("dash")
+def on_dash():
+    connection = socket_players.get(request.sid)
+    if connection is None:
+        return False
+    result = {"dashed": False}
+
+    def perform_dash():
+        player = match["players"].get(connection["user_id"])
+        if (
+            player is None
+            or player.get("connection_id") != connection["connection_id"]
+            or match["status"] != "playing"
+        ):
+            return False
+        result["dashed"] = dash_player(player)
+        return result["dashed"]
+
+    state = mutate_match_state(perform_dash)
+    socketio.emit("game_state", public_state(state))
+    return result["dashed"]
 
 
 @socketio.on("rematch")
