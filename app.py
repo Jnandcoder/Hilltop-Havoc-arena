@@ -546,6 +546,69 @@ def home():
     )
 
 
+@app.route("/api/room/<room_code>", methods=["POST"])
+@app.route("/api/room/join", methods=["POST"])
+def join_room(room_code=None):
+    user = current_user()
+    if user is None:
+        return {"error": "Sign in to join a room."}, 401
+
+    payload = request.get_json(silent=True)
+    if room_code is None:
+        room_code = payload.get("roomCode", "") if isinstance(payload, dict) else ""
+    if not isinstance(room_code, str) or not room_code.strip():
+        return {"error": "Enter a room code."}, 400
+    room_code = room_code.strip().upper()
+
+    try:
+        room_ref = db.reference(f"/rooms/{room_code}", app=get_firebase_app())
+        if room_ref.get() is None:
+            return {"error": "Room not found or expired."}, 404
+
+        outcome = {}
+        player = {
+            "id": user["id"],
+            "name": user["name"],
+            "requestedAt": FIREBASE_SERVER_TIMESTAMP,
+        }
+
+        def add_player(room):
+            if not isinstance(room, dict):
+                outcome["error"] = "not_found"
+                return room
+
+            players = room.get("players")
+            if not isinstance(players, dict):
+                players = {}
+            if len(players) >= 6:
+                outcome["error"] = "full"
+                return room
+
+            updated_room = copy.deepcopy(room)
+            auto_accept = room.get("autoAccept") is True or room.get("auto_accept") is True
+            collection_name = "players" if auto_accept else "requests"
+            collection = updated_room.get(collection_name)
+            if not isinstance(collection, dict):
+                collection = {}
+            collection[user["id"]] = player
+            updated_room[collection_name] = collection
+            return updated_room
+
+        room_ref.transaction(add_player)
+        if outcome.get("error") == "not_found":
+            return {"error": "Room not found or expired."}, 404
+        if outcome.get("error") == "full":
+            return {"error": "Room is full."}, 409
+    except (FirebaseConfigurationError, FirebaseUnavailableError) as error:
+        app.logger.warning("Room join is unavailable: %s", error)
+        return {"error": str(error)}, 503
+    except (FirebaseError, RequestException):
+        app.logger.exception("Firebase request failed while joining a room.")
+        return {"error": "Firebase is temporarily unavailable. Try again shortly."}, 503
+
+    return {"ok": True, "status": "pending", "roomCode": room_code}
+
+
 @app.route("/service-worker.js")
 def service_worker():
     response = send_from_directory(app.root_path, "service-worker.js", mimetype="application/javascript")

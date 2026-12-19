@@ -266,6 +266,52 @@ class OnlineArenaTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(token_path.read_text(encoding="utf-8"), "test-token")
 
+    def test_room_join_supports_both_route_formats_and_normalizes_room_code(self):
+        browser = self.create_account(0)
+        self.firebase_data["/rooms/94FUV"] = {"players": {}, "requests": {}}
+        self.firebase_data["/rooms/AB123"] = {"players": {}, "requests": {}}
+
+        path_response = browser.post("/api/room/94fuv")
+        body_response = browser.post(
+            "/api/room/join",
+            json={"roomCode": "  ab123 "},
+        )
+
+        self.assertEqual(path_response.status_code, 200)
+        self.assertEqual(path_response.json, {"ok": True, "status": "pending", "roomCode": "94FUV"})
+        self.assertEqual(body_response.status_code, 200)
+        self.assertEqual(body_response.json, {"ok": True, "status": "pending", "roomCode": "AB123"})
+        self.assertIn("uid-0", self.firebase_data["/rooms/94FUV"]["requests"])
+        self.assertIn("uid-0", self.firebase_data["/rooms/AB123"]["requests"])
+
+    def test_room_join_reports_missing_and_full_rooms(self):
+        browser = self.create_account(0)
+        missing = browser.post("/api/room/join", json={"roomCode": "expired"})
+        self.firebase_data["/rooms/FULL1"] = {
+            "players": {f"player-{index}": {} for index in range(6)},
+            "requests": {},
+        }
+        full = browser.post("/api/room/FULL1")
+
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(missing.json, {"error": "Room not found or expired."})
+        self.assertEqual(full.status_code, 409)
+        self.assertEqual(full.json, {"error": "Room is full."})
+
+    def test_room_join_adds_player_directly_when_auto_accept_is_enabled(self):
+        browser = self.create_account(0)
+        self.firebase_data["/rooms/AUTO1"] = {
+            "autoAccept": True,
+            "players": {},
+            "requests": {},
+        }
+
+        response = browser.post("/api/room/AUTO1")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("uid-0", self.firebase_data["/rooms/AUTO1"]["players"])
+        self.assertEqual(self.firebase_data["/rooms/AUTO1"]["requests"], {})
+
     def test_leader_lease_is_exclusive_and_expires(self):
         with patch.object(game, "SERVER_INSTANCE_ID", "first-instance"):
             self.assertTrue(game.renew_leader_lease())

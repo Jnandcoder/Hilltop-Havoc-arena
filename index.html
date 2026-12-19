@@ -81,6 +81,15 @@
     .lobby { padding: 20px 24px; display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-bottom: 16px; }
     .lobby h2 { margin: 0 0 5px; font-size: 18px; }
     .lobby p { margin: 0; }
+    .room-join-panel { margin-bottom: 16px; padding: 20px 24px; }
+    .room-join-panel h2 { margin: 0 0 6px; font-size: 18px; }
+    .room-join-panel p { margin: 0; }
+    .room-join-form { display: flex; align-items: flex-end; gap: 12px; margin-top: 14px; }
+    .room-join-form .field { flex: 1; margin: 0; }
+    .room-join-form .primary { width: auto; min-width: 110px; margin: 0; }
+    .room-join-feedback { display: block; margin: 8px 0 0; color: #ffd1b8; font-size: 14px; }
+    .room-join-feedback[hidden] { display: none; }
+    .room-waiting { margin-top: 14px !important; color: #d7deeb; font-weight: 700; }
     .account { display: flex; align-items: center; gap: 14px; }
     .account strong { color: #b49aff; }
     .logout { border: 1px solid #42516a; border-radius: 9px; color: #d7deeb; background: transparent; padding: 9px 12px; }
@@ -131,6 +140,9 @@
       .page { width: min(100% - 20px, 1120px); padding: 20px 0; }
       .auth-panel { padding: 24px 20px; }
       .lobby { align-items: flex-start; flex-direction: column; padding: 18px; }
+      .room-join-panel { padding: 18px; }
+      .room-join-form { align-items: stretch; flex-direction: column; }
+      .room-join-form .primary { width: 100%; }
       .account { width: 100%; justify-content: space-between; }
       .game-panel { padding: 10px; }
       .game-heading { align-items: flex-start; flex-direction: column; }
@@ -195,6 +207,19 @@
         </form>
       </div>
     </section>
+    <section class="panel room-join-panel" aria-labelledby="room-join-heading">
+      <h2 id="room-join-heading">Join a room</h2>
+      <p class="muted">Enter a room code to request access to a friend's Hilltop Havoc match.</p>
+      <form class="room-join-form" id="room-join-form">
+        <label class="field" for="room-code">
+          Room code
+          <input id="room-code" name="roomCode" type="text" maxlength="32" autocomplete="off" required>
+          <span class="room-join-feedback" id="room-join-error" role="alert" hidden></span>
+        </label>
+        <button class="primary" id="room-join-button" type="submit">Join</button>
+      </form>
+      <p class="room-waiting" id="room-waiting-view" role="status" hidden>Waiting for room host to approve...</p>
+    </section>
     <section class="panel game-panel">
       <div class="game-heading">
         <h2>THE HILLTOP ARENA</h2>
@@ -227,6 +252,47 @@
     <p class="footer">Online matches support two or three players. Sign-in is handled by Firebase Authentication.</p>
     <script src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
     <script src="{{ url_for('static', filename='game.js') }}"></script>
+    <script>
+      const roomJoinForm = document.getElementById("room-join-form");
+      const roomCodeInput = document.getElementById("room-code");
+      const roomJoinButton = document.getElementById("room-join-button");
+      const roomJoinError = document.getElementById("room-join-error");
+      const roomWaitingView = document.getElementById("room-waiting-view");
+
+      roomJoinForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        roomJoinError.hidden = true;
+        roomJoinError.textContent = "";
+        roomJoinButton.disabled = true;
+        roomJoinButton.textContent = "Joining...";
+
+        try {
+          const roomCode = roomCodeInput.value.trim().toUpperCase();
+          const response = await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ roomCode }),
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            roomJoinError.textContent = result.error || "Could not join this room.";
+            roomJoinError.hidden = false;
+            return;
+          }
+
+          roomJoinForm.hidden = true;
+          roomWaitingView.hidden = false;
+        } catch (_error) {
+          roomJoinError.textContent = "Unable to reach the server. Try again.";
+          roomJoinError.hidden = false;
+        } finally {
+          if (roomWaitingView.hidden) {
+            roomJoinButton.disabled = false;
+            roomJoinButton.textContent = "Join";
+          }
+        }
+      });
+    </script>
     {% endif %}
   </main>
   {% if not user %}
