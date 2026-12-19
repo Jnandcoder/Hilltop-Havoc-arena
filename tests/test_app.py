@@ -200,7 +200,7 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest.data)["display"], "standalone")
         self.assertEqual(worker.status_code, 200)
         self.assertEqual(worker.headers["Service-Worker-Allowed"], "/")
-        self.assertIn(b"hilltop-havoc-v6", worker.data)
+        self.assertIn(b"hilltop-havoc-v7", worker.data)
         self.assertIn(b"self.skipWaiting()", worker.data)
         self.assertIn(b"self.clients.claim()", worker.data)
         self.assertEqual(offline.status_code, 200)

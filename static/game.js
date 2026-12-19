@@ -21,6 +21,11 @@
   const joinRoomCode = document.getElementById("join-room-code");
   const joinRoomError = document.getElementById("join-room-error");
   const joinRoomSubmit = document.getElementById("join-room-submit");
+  const scanRoomButton = document.getElementById("scan-room-button");
+  const qrScannerModal = document.getElementById("qr-scanner-modal");
+  const qrScannerVideo = document.getElementById("qr-scanner-video");
+  const qrScannerStatus = document.getElementById("qr-scanner-status");
+  const closeQrScannerButton = document.getElementById("close-qr-scanner-button");
   const botDifficultySelect = document.getElementById("bot-difficulty");
   const dashButton = document.getElementById("dash-button");
   const dashTouchButton = document.querySelector('[data-control="dash"]');
@@ -62,6 +67,14 @@
   let pendingRoomInput = null;
   let lastRoomInput = null;
   let roomPollPending = false;
+  let qrScannerStream = null;
+  let qrScannerFrame = null;
+  let qrScannerActive = false;
+  let qrScannerSession = 0;
+  let qrDetector = null;
+  let qrScanPending = false;
+  const qrScannerCanvas = document.createElement("canvas");
+  const qrScannerContext = qrScannerCanvas.getContext("2d", { willReadFrequently: true });
   let afterHowTo = null;
   let joystickPointer = null;
   let muted = false;
@@ -536,6 +549,125 @@
     return code.trim().toUpperCase();
   }
 
+  function extractRoomCode(text) {
+    const code = normalizeRoomCode(text);
+    return /^[A-Z0-9]{4,6}$/.test(code) ? code : "";
+  }
+
+  function stopQrScanner() {
+    qrScannerActive = false;
+    qrScannerSession += 1;
+    if (qrScannerFrame !== null) cancelAnimationFrame(qrScannerFrame);
+    qrScannerFrame = null;
+    if (qrScannerStream) {
+      qrScannerStream.getTracks().forEach((track) => track.stop());
+      qrScannerStream = null;
+    }
+    qrScannerVideo.pause();
+    qrScannerVideo.srcObject = null;
+    qrScannerModal.hidden = true;
+  }
+
+  async function readQrFrame() {
+    if (qrDetector) {
+      try {
+        const [barcode] = await qrDetector.detect(qrScannerVideo);
+        return barcode ? barcode.rawValue : null;
+      } catch (error) {
+        if (typeof window.jsQR !== "function") throw error;
+        qrDetector = null;
+      }
+    }
+    if (typeof window.jsQR !== "function" || !qrScannerContext) return null;
+    const width = qrScannerVideo.videoWidth;
+    const height = qrScannerVideo.videoHeight;
+    if (!width || !height) return null;
+    qrScannerCanvas.width = width;
+    qrScannerCanvas.height = height;
+    qrScannerContext.drawImage(qrScannerVideo, 0, 0, width, height);
+    const frame = qrScannerContext.getImageData(0, 0, width, height);
+    const result = window.jsQR(frame.data, width, height, { inversionAttempts: "attemptBoth" });
+    return result ? result.data : null;
+  }
+
+  async function scanQrFrame(session) {
+    if (!qrScannerActive || session !== qrScannerSession) return;
+    if (qrScannerVideo.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !qrScanPending) {
+      qrScanPending = true;
+      try {
+        const text = await readQrFrame();
+        if (!qrScannerActive || session !== qrScannerSession) return;
+        if (text) {
+          const code = extractRoomCode(text);
+          if (code) {
+            stopQrScanner();
+            joinRoomCode.value = code;
+            joinPrivateRoom(code).catch(showRoomJoinError);
+            return;
+          }
+          qrScannerStatus.textContent = "That QR code does not contain a valid room code.";
+        }
+      } catch (error) {
+        qrScannerStatus.textContent = error.message || "Could not read the QR code.";
+      } finally {
+        qrScanPending = false;
+      }
+    }
+    if (qrScannerActive && session === qrScannerSession) {
+      qrScannerFrame = requestAnimationFrame(() => scanQrFrame(session));
+    }
+  }
+
+  async function openQrScanner() {
+    stopQrScanner();
+    qrScannerModal.hidden = false;
+    qrScannerStatus.textContent = "Starting camera...";
+    const session = ++qrScannerSession;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error("Camera access is not available in this browser.");
+      }
+      qrDetector = null;
+      if ("BarcodeDetector" in window) {
+        try {
+          qrDetector = new window.BarcodeDetector({ formats: ["qr_code"] });
+        } catch (error) {
+          qrDetector = null;
+        }
+      }
+      if (!qrDetector && (typeof window.jsQR !== "function" || !qrScannerContext)) {
+        throw new Error("QR scanning is unavailable. Check your connection and try again.");
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "environment" },
+        audio: false,
+      });
+      if (!qrScannerModal.hidden && session === qrScannerSession) {
+        qrScannerStream = stream;
+      } else {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      qrScannerVideo.srcObject = qrScannerStream;
+      await qrScannerVideo.play();
+      qrScannerActive = true;
+      qrScannerStatus.textContent = "Point your camera at a room invite QR code.";
+      scanQrFrame(session);
+    } catch (error) {
+      if (session !== qrScannerSession) return;
+      stopQrScanner();
+      qrScannerModal.hidden = false;
+      qrScannerStatus.textContent = error.message || "Could not start the camera.";
+    }
+  }
+
+  function showRoomJoinError(error) {
+    const errorText = error.message || "Could not join that room.";
+    joinRoomError.textContent = errorText;
+    joinRoomError.hidden = false;
+    showRoomError(error);
+  }
+
   async function roomRequest(action, data = {}) {
     const response = await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
       method: "POST",
@@ -556,7 +688,7 @@
     return payload;
   }
 
-  async function joinRoom(code, create = false) {
+  async function joinPrivateRoom(code, create = false) {
     roomCode = normalizeRoomCode(code);
     const response = create
       ? await fetch("/api/rooms", { method: "POST", credentials: "same-origin" })
@@ -657,7 +789,7 @@
   }
 
   document.getElementById("create-room-button").addEventListener("click", () => {
-    joinRoom("", true).catch(showRoomError);
+    joinPrivateRoom("", true).catch(showRoomError);
   });
   dashButton.addEventListener("click", fireDash);
   botDifficultySelect.addEventListener("change", () => {
@@ -678,10 +810,9 @@
     joinRoomSubmit.disabled = true;
     joinRoomSubmit.textContent = "Joining...";
     try {
-      await joinRoom(joinRoomCode.value);
+      await joinPrivateRoom(joinRoomCode.value);
     } catch (error) {
-      joinRoomError.textContent = error.message || "Could not join that room.";
-      joinRoomError.hidden = false;
+      showRoomJoinError(error);
     } finally {
       if (!hubScreen.hidden) {
         joinRoomSubmit.disabled = false;
@@ -689,9 +820,14 @@
       }
     }
   });
-  const requestedRoom = new URLSearchParams(location.search).get("room") || sessionStorage.getItem("hilltop-havoc-room");
-  if (requestedRoom) sessionStorage.removeItem("hilltop-havoc-room");
-  if (requestedRoom) joinRoom(requestedRoom).catch(showRoomError);
+  scanRoomButton.addEventListener("click", openQrScanner);
+  closeQrScannerButton.addEventListener("click", stopQrScanner);
+  qrScannerModal.addEventListener("click", (event) => {
+    if (event.target === qrScannerModal) stopQrScanner();
+  });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !qrScannerModal.hidden) stopQrScanner();
+  });
   document.getElementById("close-room-button").addEventListener("click", () => { roomModal.hidden = true; });
   openRoomModalButton.addEventListener("click", () => { roomModal.hidden = false; });
   document.getElementById("copy-invite-button").addEventListener("click", async (event) => {
@@ -1422,4 +1558,18 @@
   }
 
   draw();
+
+  const pendingCode = sessionStorage.getItem("pending_room_code");
+  if (pendingCode) {
+    sessionStorage.removeItem("pending_room_code");
+    hubScreen.hidden = true;
+    gameScreen.hidden = false;
+    joinPrivateRoom(pendingCode).catch((error) => {
+      gameScreen.hidden = true;
+      hubScreen.hidden = false;
+      joinRoomForm.hidden = false;
+      joinRoomCode.value = normalizeRoomCode(pendingCode);
+      showRoomJoinError(error);
+    });
+  }
 })();

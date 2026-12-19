@@ -10,6 +10,18 @@
   <link rel="icon" href="{{ url_for('static', filename='icon.svg') }}" type="image/svg+xml">
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon.svg') }}">
   <title>Hilltop Havoc - Online Arena</title>
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const requestedCode = params.get("room");
+      if (!requestedCode) return;
+      sessionStorage.setItem("pending_room_code", requestedCode.trim().toUpperCase());
+      params.delete("room");
+      const remainingQuery = params.toString();
+      const cleanUrl = `${window.location.pathname}${remainingQuery ? `?${remainingQuery}` : ""}${window.location.hash}`;
+      window.history.replaceState(window.history.state, "", cleanUrl);
+    })();
+  </script>
   <style>
     :root {
       color-scheme: dark;
@@ -197,6 +209,14 @@
     .room-join-error { display: block; margin-top: 7px; color: #ffd1b8; font-size: 13px; }
     .room-join-error[hidden] { display: none; }
     .room-join button:disabled { cursor: wait; opacity: .7; }
+    .room-join .secondary { white-space: nowrap; }
+    .qr-scanner-card { width: min(420px, 100%); padding: 20px; text-align: center; }
+    .qr-scanner-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .qr-scanner-heading h2 { margin: 0; font-size: 20px; }
+    .qr-scanner-heading .secondary { padding: 8px 12px; }
+    .qr-scanner-viewfinder { width: min(340px, 100%); aspect-ratio: 4 / 3; margin: 16px auto 10px; overflow: hidden; border: 2px solid #b49aff; border-radius: 12px; background: #080d16; }
+    .qr-scanner-viewfinder video { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .qr-scanner-status { min-height: 22px; margin: 0; color: #c8d1df; font-size: 14px; }
     [hidden] { display: none !important; }
     .rematch { display: none; margin: 14px 0 0; text-align: center; }
     .rematch.visible { display: block; }
@@ -436,6 +456,7 @@
           <span class="room-join-error" id="join-room-error" role="alert" hidden></span>
         </div>
         <button class="secondary" id="join-room-submit" type="submit">Join</button>
+        <button class="secondary" id="scan-room-button" type="button">Scan QR</button>
       </form>
     </section>
     <section class="app-screen game-screen" id="game-screen" data-game-id="hilltop-havoc" hidden>
@@ -503,6 +524,18 @@
         </div>
       </section>
     </div>
+    <div class="modal-backdrop" id="qr-scanner-modal" hidden>
+      <section class="panel qr-scanner-card" role="dialog" aria-modal="true" aria-labelledby="qr-scanner-title">
+        <div class="qr-scanner-heading">
+          <h2 id="qr-scanner-title">Scan Room QR</h2>
+          <button class="secondary" id="close-qr-scanner-button" type="button">Close</button>
+        </div>
+        <div class="qr-scanner-viewfinder">
+          <video id="qr-scanner-video" autoplay muted playsinline></video>
+        </div>
+        <p class="qr-scanner-status" id="qr-scanner-status" role="status" aria-live="polite">Point your camera at a room invite QR code.</p>
+      </section>
+    </div>
     <div class="modal-backdrop how-to-backdrop" id="how-to-modal" hidden>
       <section class="panel how-to-card" role="dialog" aria-modal="true" aria-labelledby="how-to-title">
         <h2 id="how-to-title">How to Play</h2>
@@ -513,15 +546,12 @@
       </section>
     </div>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
     <script src="{{ url_for('static', filename='game.js') }}" data-socket-client-src="{{ url_for('static', filename='socket.io.min.js') }}"></script>
     {% endif %}
   </main>
   {% if not user %}
   <script>
-    const invitedRoom = (new URLSearchParams(location.search).get("room") || "").trim().toUpperCase();
-    if (invitedRoom && /^[A-Za-z0-9]{4,6}$/.test(invitedRoom)) {
-      sessionStorage.setItem("hilltop-havoc-room", invitedRoom);
-    }
     const loginTab = document.getElementById("login-tab");
     const signupTab = document.getElementById("signup-tab");
     const mode = document.getElementById("auth-mode");
