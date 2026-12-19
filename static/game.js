@@ -61,12 +61,14 @@
   let socketClientLoading = null;
   let roomCode = "";
   let roomInfo = null;
+  let roomLocalPlayer = null;
   let lastRoomAdminSnapshot = "";
   let roomPollTimer = null;
-  let roomInputTimer = null;
-  let pendingRoomInput = null;
-  let lastRoomInput = null;
+  let lastRoomStatePollAt = 0;
   let roomPollPending = false;
+  let roomPollFailures = 0;
+  let roomProjectileSequence = 0;
+  const roomConsumedProjectiles = new Set();
   let qrScannerStream = null;
   let qrScannerFrame = null;
   let qrScannerActive = false;
@@ -87,6 +89,7 @@
   let dashCooldownTimer = null;
 
   const LOCAL_TICK_SECONDS = 1 / 60;
+  const ROOM_SYNC_INTERVAL_MS = 120;
   const DASH_COOLDOWN_SECONDS = 3;
   const DASH_INVULNERABILITY_SECONDS = 0.28;
   const BOT_DIFFICULTIES = {
@@ -304,7 +307,10 @@
 
   function updateMessage() {
     message.hidden = mode === "bots" && state.status === "playing";
-    const mine = state.players.find((player) => player.id === playerId || (mode === "room" && player.name === currentPlayerName));
+    const mine = state.players.find((player) =>
+      player.id === playerId ||
+      (mode === "room" && (player.id === roomInfo.player_id || player.name === currentPlayerName))
+    );
     if (mode === "bots") {
       if (state.status === "finished") {
         message.textContent = localHuman && !localHuman.alive
@@ -366,7 +372,8 @@
       card.className = `player-card${player.alive ? "" : " out"}`;
       const name = document.createElement("div");
       name.className = "player-name";
-      const isCurrentPlayer = player.id === playerId || (mode === "room" && player.name === currentPlayerName);
+      const isCurrentPlayer = player.id === playerId ||
+        (mode === "room" && (player.id === roomInfo.player_id || player.name === currentPlayerName));
       name.textContent = `${player.name}${isCurrentPlayer ? " (you)" : ""}${player.alive ? "" : " · out"}`;
       const track = document.createElement("div");
       track.className = "health-track";
@@ -391,16 +398,7 @@
       return;
     }
     if (mode === "room") {
-      pendingRoomInput = input;
-      if (JSON.stringify(input) === JSON.stringify(lastRoomInput)) return;
-      if (!roomInputTimer) {
-        roomInputTimer = setTimeout(() => {
-          roomInputTimer = null;
-          const nextInput = pendingRoomInput || {};
-          lastRoomInput = nextInput;
-          roomRequest("input", nextInput).catch(showRoomError);
-        }, 50);
-      }
+      if (roomLocalPlayer) roomLocalPlayer.input = input;
       return;
     }
     if (!connected || !socket) return;
@@ -439,8 +437,7 @@
     if (mode === "bots") {
       if (localHuman) fireLocalProjectile(localHuman, selectedAmmo);
     } else if (mode === "room") {
-      playSound("throw");
-      roomRequest("attack", { kind: selectedAmmo }).catch(showRoomError);
+      if (roomLocalPlayer) fireLocalProjectile(roomLocalPlayer, selectedAmmo);
     } else if (connected && socket) {
       playSound("throw");
       socket.emit("attack", { kind: selectedAmmo });
@@ -454,12 +451,9 @@
       playSound("dash");
       startDashCooldown();
     } else if (mode === "room") {
-      roomRequest("dash")
-        .then(() => {
-          playSound("dash");
-          startDashCooldown();
-        })
-        .catch(showRoomError);
+      if (!roomLocalPlayer || !dashLocalPlayer(roomLocalPlayer)) return;
+      playSound("dash");
+      startDashCooldown();
     } else if (connected && socket) {
       socket.emit("dash", (dashed) => {
         if (!dashed) return;
@@ -668,6 +662,109 @@
     showRoomError(error);
   }
 
+  function initializeRoomLocalPlayer(player) {
+    localTime = 0;
+    localAccumulator = 0;
+    const now = Date.now() / 1000;
+    const remaining = (timestamp) => Math.max(0, Number(timestamp || 0) - now);
+    return {
+      ...player,
+      input: { left: false, right: false, jump: false },
+      on_ground: player.on_ground === true,
+      cooldownUntil: remaining(player.cooldown_until),
+      dashReadyAt: remaining(player.dash_ready_at),
+      invulnerableUntil: remaining(player.invulnerable_until),
+      knockback: 0,
+    };
+  }
+
+  function applyRoomSnapshot(nextState) {
+    const previousStatus = state.status;
+    const previousPlayers = new Map(state.players.map((player) => [player.id, player]));
+    const playerIdForRoom = roomInfo && roomInfo.player_id;
+    const resetPlayer = nextState.status === "playing" && previousStatus !== "playing";
+    state.status = nextState.status;
+    state.winner = nextState.winner;
+    state.players = (nextState.players || []).map((incoming) => {
+      if (incoming.id === playerIdForRoom) {
+        if (!roomLocalPlayer || resetPlayer) {
+          roomLocalPlayer = initializeRoomLocalPlayer(incoming);
+        } else {
+          roomLocalPlayer.name = incoming.name;
+          roomLocalPlayer.slot = incoming.slot;
+          roomLocalPlayer.rematch = incoming.rematch;
+        }
+        return roomLocalPlayer;
+      }
+
+      const previous = previousPlayers.get(incoming.id);
+      const now = Date.now() / 1000;
+      return {
+        ...incoming,
+        x: previous ? previous.x : incoming.x,
+        y: previous ? previous.y : incoming.y,
+        targetX: incoming.x,
+        targetY: incoming.y,
+        invulnerableUntil: localTime + Math.max(0, Number(incoming.invulnerable_until || 0) - now),
+      };
+    });
+    const incomingProjectiles = nextState.projectiles || [];
+    const incomingProjectileIds = new Set(incomingProjectiles.map((projectile) => projectile.id));
+    roomConsumedProjectiles.forEach((projectileId) => {
+      if (!incomingProjectileIds.has(projectileId)) roomConsumedProjectiles.delete(projectileId);
+    });
+    state.projectiles = incomingProjectiles.filter((projectile) => !roomConsumedProjectiles.has(projectile.id));
+    state.explosions = [
+      ...state.explosions.filter((explosion) => explosion.life > 0),
+      ...(nextState.explosions || []),
+    ];
+  }
+
+  async function pushRoomPlayerState() {
+    if (!roomLocalPlayer) return;
+    const activeProjectiles = state.projectiles
+      .filter((projectile) => projectile.owner === roomLocalPlayer.id)
+      .map((projectile) => ({
+        id: projectile.id,
+        owner: projectile.owner,
+        kind: projectile.kind,
+        x: projectile.x,
+        y: projectile.y,
+        vx: projectile.vx,
+        vy: projectile.vy,
+        life: projectile.life,
+        age: projectile.age,
+      }));
+    const response = await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        x: roomLocalPlayer.x,
+        y: roomLocalPlayer.y,
+        vx: roomLocalPlayer.vx,
+        vy: roomLocalPlayer.vy,
+        hp: roomLocalPlayer.health,
+        facing: roomLocalPlayer.facing,
+        alive: roomLocalPlayer.alive,
+        onGround: roomLocalPlayer.on_ground,
+        dashReadyIn: Math.max(0, roomLocalPlayer.dashReadyAt - localTime),
+        invulnerableFor: Math.max(0, roomLocalPlayer.invulnerableUntil - localTime),
+        cooldownIn: Math.max(0, roomLocalPlayer.cooldownUntil - localTime),
+        newProjectiles: activeProjectiles,
+      }),
+    });
+    const payload = await response.json();
+    if (!response.ok) throw new Error(payload.error || "Room state sync failed.");
+    if (payload.state) {
+      roomInfo = payload.room || roomInfo;
+      applyRoomSnapshot(payload.state);
+      renderRoomAdmin();
+      renderPlayers();
+      updateMessage();
+    }
+  }
+
   async function roomRequest(action, data = {}) {
     const response = await fetch(`/api/room/${encodeURIComponent(roomCode)}`, {
       method: "POST",
@@ -680,7 +777,11 @@
     if (payload.state) {
       roomInfo = payload.room || roomInfo;
       observeArcadeSnapshot(state, payload.state);
-      state = payload.state;
+      if (mode === "room") {
+        applyRoomSnapshot(payload.state);
+      } else {
+        state = payload.state;
+      }
       renderRoomAdmin();
       renderPlayers();
       updateMessage();
@@ -714,6 +815,8 @@
     connectionDot.classList.add("online");
     connectionText.textContent = `Private room ${roomCode}`;
     state = payload.state;
+    roomLocalPlayer = null;
+    applyRoomSnapshot(payload.state);
     hubScreen.hidden = true;
     gameScreen.hidden = false;
     renderPlayers();
@@ -741,11 +844,25 @@
     roomModal.hidden = false;
     showHowToBeforeStart();
     if (roomPollTimer) clearInterval(roomPollTimer);
+    roomPollFailures = 0;
+    lastRoomStatePollAt = 0;
     roomPollTimer = setInterval(() => {
       if (roomPollPending) return;
+      const playing = state.status === "playing" && roomLocalPlayer;
+      if (!playing && performance.now() - lastRoomStatePollAt < 500) return;
       roomPollPending = true;
-      roomRequest("state").catch(showRoomError).finally(() => { roomPollPending = false; });
-    }, 500);
+      if (!playing) lastRoomStatePollAt = performance.now();
+      const syncRequest = playing
+        ? pushRoomPlayerState()
+        : roomRequest("state");
+      syncRequest
+        .then(() => { roomPollFailures = 0; })
+        .catch(() => {
+          roomPollFailures += 1;
+          if (roomPollFailures >= 5) showRoomError(new Error("Private room is temporarily unavailable."));
+        })
+        .finally(() => { roomPollPending = false; });
+    }, ROOM_SYNC_INTERVAL_MS);
   }
 
   function renderRoomAdmin() {
@@ -1123,6 +1240,7 @@
     }
 
     state.projectiles.push({
+      id: `${player.id}:${Date.now()}:${++roomProjectileSequence}`,
       owner: player.id,
       kind,
       x: startX,
@@ -1169,6 +1287,145 @@
     spawnParticles(projectile.x, projectile.y, "#ffad4d", 32);
     shake = Math.max(shake, 12);
     playSound("explosion");
+  }
+
+  function damageRoomLocalPlayer(damage, knockback, x, y) {
+    if (
+      !roomLocalPlayer ||
+      !roomLocalPlayer.alive ||
+      roomLocalPlayer.invulnerableUntil > localTime
+    ) return;
+    roomLocalPlayer.health = Math.max(0, roomLocalPlayer.health - damage);
+    roomLocalPlayer.vx += knockback;
+    damageNumbers.push({ x: roomLocalPlayer.x, y: roomLocalPlayer.y - 45, value: damage, life: 0.9 });
+    spawnParticles(x, y, "#ffbd66", 10);
+    shake = Math.max(shake, 6);
+    playSound("hit");
+    if (roomLocalPlayer.health === 0) roomLocalPlayer.alive = false;
+  }
+
+  function explodeRoomProjectile(projectile) {
+    roomConsumedProjectiles.add(projectile.id);
+    const radius = projectile.blastRadius || LOCAL_AMMUNITION.bomb.radius;
+    state.explosions.push({ x: projectile.x, y: projectile.y, radius, life: 0.35 });
+    if (roomLocalPlayer && roomLocalPlayer.id !== projectile.owner) {
+      const distance = Math.hypot(
+        roomLocalPlayer.x - projectile.x,
+        roomLocalPlayer.y - 26 - projectile.y,
+      );
+      if (distance <= radius) {
+        const knockback = Math.sign(roomLocalPlayer.x - projectile.x || 1) * 8;
+        damageRoomLocalPlayer(projectile.damage, knockback, projectile.x, projectile.y);
+      }
+    }
+    spawnParticles(projectile.x, projectile.y, "#ffad4d", 24);
+    shake = Math.max(shake, 10);
+    playSound("explosion");
+  }
+
+  function updateRoomGame(delta) {
+    localTime += delta;
+    const scale = delta * 60;
+    state.players.forEach((player) => {
+      if (player === roomLocalPlayer) return;
+      const blend = Math.min(1, delta * 14);
+      if (typeof player.targetX === "number") player.x += (player.targetX - player.x) * blend;
+      if (typeof player.targetY === "number") player.y += (player.targetY - player.y) * blend;
+    });
+
+    if (state.status === "playing" && roomLocalPlayer && roomLocalPlayer.alive) {
+      const player = roomLocalPlayer;
+      const oldY = player.y;
+      const direction = Number(player.input.right) - Number(player.input.left);
+      if (direction) {
+        player.x += direction * 4.5 * scale;
+        player.facing = direction;
+      }
+      player.x += player.vx * scale;
+      player.vx *= Math.pow(0.82, scale);
+      player.x = Math.max(24, Math.min(976, player.x));
+      if (player.input.jump && player.on_ground) {
+        player.vy = -11;
+        player.on_ground = false;
+        playSound("jump");
+      }
+      player.vy += 0.48 * scale;
+      player.y += player.vy * scale;
+      player.on_ground = false;
+      for (const [left, right, platformY] of LOCAL_PLATFORMS) {
+        if (
+          player.vy >= 0 &&
+          oldY <= platformY &&
+          player.y >= platformY &&
+          player.x + 18 >= left &&
+          player.x - 18 <= right
+        ) {
+          player.y = platformY;
+          player.vy = 0;
+          player.on_ground = true;
+          break;
+        }
+      }
+      if (player.y >= LOCAL_FLOOR_Y) {
+        player.y = LOCAL_FLOOR_Y;
+        player.vy = 0;
+        player.on_ground = true;
+      }
+    }
+
+    const activeProjectiles = [];
+    state.projectiles.forEach((projectile) => {
+      projectile.age += delta;
+      projectile.life -= delta;
+      projectile.x += projectile.vx * scale;
+      projectile.y += projectile.vy * scale;
+      if (projectile.kind === "rocket" && Math.random() < 0.8) {
+        spawnParticles(projectile.x, projectile.y, "#ff875c", 1, true);
+      }
+      if (projectile.kind === "bomb") projectile.vy += 0.25 * scale;
+      if (projectile.kind === "bomb" && (projectile.life <= 0 || projectile.y >= LOCAL_FLOOR_Y)) {
+        explodeRoomProjectile(projectile);
+        return;
+      }
+      const hitPlayer = state.players.find((player) =>
+        player.alive &&
+        player.id !== projectile.owner &&
+        player.invulnerableUntil <= localTime &&
+        Math.hypot(player.x - projectile.x, player.y - 26 - projectile.y) < projectile.radius + 17
+      );
+      if (hitPlayer) {
+        roomConsumedProjectiles.add(projectile.id);
+        if (projectile.kind === "bomb") {
+          explodeRoomProjectile(projectile);
+        } else if (hitPlayer.id === (roomLocalPlayer && roomLocalPlayer.id)) {
+          damageRoomLocalPlayer(
+            projectile.damage,
+            Math.sign(projectile.vx || 1) * 7,
+            hitPlayer.x,
+            hitPlayer.y - 28,
+          );
+        }
+        return;
+      }
+      if (projectile.life > 0 && projectile.x >= 0 && projectile.x <= 1000) {
+        activeProjectiles.push(projectile);
+      } else {
+        roomConsumedProjectiles.add(projectile.id);
+      }
+    });
+    state.projectiles = activeProjectiles;
+    state.explosions.forEach((explosion) => { explosion.life -= delta; });
+    state.explosions = state.explosions.filter((explosion) => explosion.life > 0);
+    particles.forEach((particle) => {
+      particle.x += particle.vx * scale;
+      particle.y += particle.vy * scale;
+      particle.vy += 0.08;
+      particle.life -= delta;
+    });
+    particles = particles.filter((particle) => particle.life > 0);
+    damageNumbers.forEach((item) => { item.y -= delta * 34; item.life -= delta; });
+    damageNumbers = damageNumbers.filter((item) => item.life > 0);
+    shake *= 0.9;
   }
 
   function updateLocalGame() {
@@ -1399,7 +1656,10 @@
       return;
     }
 
-    if (player.dashing || mode === "bots" && player.invulnerableUntil > localTime) {
+    if (
+      player.dashing ||
+      (mode === "bots" || mode === "room") && player.invulnerableUntil > localTime
+    ) {
       ctx.strokeStyle = "rgba(181, 232, 255, .9)";
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -1522,7 +1782,14 @@
         updateMessage();
       }
     }
-    if (mode !== "bots") {
+    if (mode === "room" && state.status === "playing") {
+      localAccumulator += elapsed;
+      while (localAccumulator >= LOCAL_TICK_SECONDS) {
+        updateRoomGame(LOCAL_TICK_SECONDS);
+        localAccumulator -= LOCAL_TICK_SECONDS;
+      }
+    }
+    if (mode !== "bots" && mode !== "room") {
       particles.forEach((particle) => {
         particle.x += particle.vx * elapsed * 60;
         particle.y += particle.vy * elapsed * 60;

@@ -1,4 +1,5 @@
 import copy
+import math
 import os
 import json
 import secrets
@@ -354,6 +355,7 @@ def add_room_player(room, user):
         "cooldown_until": 0,
         "dash_ready_at": 0,
         "invulnerable_until": 0,
+        "newProjectiles": [],
     }
     return True
 
@@ -373,8 +375,9 @@ def dash_player(player, now=None):
 def room_response_state(room, user):
     user_request = room.get("requests", {}).get(user["id"], {})
     return {
-        "state": public_state(room),
+        "state": public_state(room, include_projectile_owner=True),
         "room": {
+            "player_id": user["id"],
             "host": room.get("hostId") == user["id"],
             "host_name": room.get("players", {}).get(room.get("hostId"), {}).get("name", "Room Host"),
             "auto_accept": room.get("autoAccept") is True,
@@ -398,10 +401,16 @@ def load_match_state(state):
     match.update(normalized)
 
 
-def public_state(state=None):
+def public_state(state=None, include_projectile_owner=False):
     if state is None:
         with match_lock:
             state = copy.deepcopy(match)
+    projectiles = list(state.get("projectiles", []))
+    if include_projectile_owner:
+        for player in state.get("players", {}).values():
+            player_projectiles = player.get("newProjectiles", [])
+            if isinstance(player_projectiles, list):
+                projectiles.extend(player_projectiles)
     return {
         "status": state.get("status", "waiting"),
         "winner": state.get("winner"),
@@ -417,13 +426,21 @@ def public_state(state=None):
                 "alive": player["alive"],
                 "rematch": player["rematch"],
                 "dashing": player.get("invulnerable_until", 0) > time.time(),
+                **({
+                    "vx": round(player.get("vx", 0), 1),
+                    "vy": round(player.get("vy", 0), 1),
+                    "on_ground": player.get("on_ground", False),
+                    "dash_ready_at": player.get("dash_ready_at", 0),
+                    "invulnerable_until": player.get("invulnerable_until", 0),
+                    "cooldown_until": player.get("cooldown_until", 0),
+                } if include_projectile_owner else {}),
             }
             for player in sorted(state.get("players", {}).values(), key=lambda item: item["slot"])
         ],
         "projectiles": [
             {key: round(value, 1) if isinstance(value, float) else value for key, value in item.items()
-             if key != "owner"}
-            for item in state.get("projectiles", [])
+             if include_projectile_owner or key != "owner"}
+            for item in projectiles
         ],
         "explosions": [
             {"x": round(item["x"], 1), "y": round(item["y"], 1), "radius": item["radius"], "life": item["life"]}
@@ -472,6 +489,7 @@ def reset_players():
             cooldown_until=0,
             dash_ready_at=0,
             invulnerable_until=0,
+            newProjectiles=[],
         )
 
 
@@ -728,6 +746,7 @@ def create_private_room():
 
 
 @app.post("/api/room/<room_code>")
+@app.patch("/api/room/<room_code>")
 @app.post("/api/room/join", defaults={"room_code": None})
 def private_room_action(room_code):
     user = current_user()
@@ -753,14 +772,130 @@ def private_room_action(room_code):
 
     try:
         reference = room_reference(room_code)
-        action = data.get("action", "join")
-        if action not in {"join", "state", "input", "attack", "dash", "start", "rematch", "approve", "decline", "auto_accept"}:
-            return room_response_error("Choose a valid room action.", 400)
         existing = reference.get()
         if not isinstance(existing, dict) or not any(key in existing for key in ("roomCode", "hostId")):
             return room_response_error("Room does not exist in database", 404)
         existing.setdefault("players", {})
         existing.setdefault("status", "waiting")
+
+        if request.method == "PATCH":
+            player = existing["players"].get(user["id"])
+            if player is None:
+                return room_response_error("Join this room before sending player state.", 403)
+            if existing.get("status") != "playing":
+                return room_response_error("The room match is not playing.", 409)
+            if any(key not in data for key in ("x", "y", "vx", "vy", "hp", "facing", "alive", "newProjectiles")):
+                return room_response_error("Player state is missing required values.", 400)
+
+            number_bounds = {
+                "x": (0, WIDTH),
+                "y": (0, 540),
+                "vx": (-100, 100),
+                "vy": (-100, 100),
+                "hp": (0, 100),
+                "dashReadyIn": (0, 10),
+                "invulnerableFor": (0, 2),
+                "cooldownIn": (0, 5),
+            }
+            for key, (minimum, maximum) in number_bounds.items():
+                value = data.get(key, 0)
+                if (
+                    not isinstance(value, (int, float))
+                    or isinstance(value, bool)
+                    or not minimum <= value <= maximum
+                    or not math.isfinite(value)
+                ):
+                    return room_response_error(f"Player state contains an invalid {key} value.", 400)
+            if (
+                not isinstance(data["hp"], int)
+                or isinstance(data["hp"], bool)
+                or data.get("facing") not in (-1, 1)
+                or isinstance(data.get("facing"), bool)
+                or not isinstance(data.get("alive"), bool)
+            ):
+                return room_response_error("Player state contains invalid health, facing, or alive values.", 400)
+
+            incoming_projectiles = data.get("newProjectiles")
+            if not isinstance(incoming_projectiles, list) or len(incoming_projectiles) > 20:
+                return room_response_error("Player state contains an invalid projectile list.", 400)
+            projectiles = []
+            projectile_bounds = {
+                "x": (-500, WIDTH + 500),
+                "y": (-500, 1000),
+                "vx": (-100, 100),
+                "vy": (-100, 100),
+                "life": (0, 3),
+                "age": (0, 5),
+            }
+            for projectile in incoming_projectiles:
+                if not isinstance(projectile, dict):
+                    return room_response_error("Player state contains an invalid projectile.", 400)
+                kind = projectile.get("kind")
+                spec = AMMUNITION.get(kind)
+                projectile_id = projectile.get("id")
+                if (
+                    spec is None
+                    or not isinstance(projectile_id, str)
+                    or not projectile_id
+                    or len(projectile_id) > 100
+                    or projectile.get("owner") != user["id"]
+                ):
+                    return room_response_error("Player state contains an invalid projectile.", 400)
+                for key, (minimum, maximum) in projectile_bounds.items():
+                    value = projectile.get(key)
+                    if (
+                        not isinstance(value, (int, float))
+                        or isinstance(value, bool)
+                        or not minimum <= value <= maximum
+                        or not math.isfinite(value)
+                    ):
+                        return room_response_error(f"Projectile contains an invalid {key} value.", 400)
+                projectiles.append({
+                    "id": projectile_id,
+                    "owner": user["id"],
+                    "kind": kind,
+                    "x": projectile["x"],
+                    "y": projectile["y"],
+                    "vx": projectile["vx"],
+                    "vy": projectile["vy"],
+                    "damage": spec["damage"],
+                    "radius": 8 if kind == "bomb" else spec["radius"],
+                    "blastRadius": spec["radius"],
+                    "life": projectile["life"],
+                    "age": projectile["age"],
+                })
+
+            now = time.time()
+            player_update = copy.deepcopy(player)
+            player_update.update({
+                "x": data["x"],
+                "y": data["y"],
+                "vx": data["vx"],
+                "vy": data["vy"],
+                "health": data["hp"],
+                "facing": data["facing"],
+                "alive": data["alive"],
+                "on_ground": data.get("onGround") is True,
+                "dash_ready_at": now + data.get("dashReadyIn", 0),
+                "invulnerable_until": now + data.get("invulnerableFor", 0),
+                "cooldown_until": now + data.get("cooldownIn", 0),
+                "newProjectiles": projectiles,
+            })
+            player.update(player_update)
+            reference.update({f"players/{user['id']}": player_update})
+
+            alive_players = [item for item in existing["players"].values() if item.get("alive")]
+            if len(existing["players"]) >= MIN_PLAYERS and len(alive_players) <= 1:
+                existing.update(
+                    status="finished",
+                    winner=alive_players[0].get("name", "Player") if alive_players else "Draw",
+                )
+                reference.update({"status": existing["status"], "winner": existing["winner"]})
+            return jsonify(room_response_state(existing, user))
+
+        action = data.get("action", "join")
+        if action not in {"join", "state", "input", "attack", "dash", "start", "rematch", "approve", "decline", "auto_accept"}:
+            return room_response_error("Choose a valid room action.", 400)
 
         if action == "join":
             result = {"error": None, "status": 409}
@@ -811,8 +946,7 @@ def private_room_action(room_code):
             request_state = existing.get("requests", {}).get(user["id"], {}).get("status")
             if user["id"] not in existing["players"] and request_state is None:
                 return room_response_error("Join this room before requesting its state.", 403)
-            if user["id"] not in existing["players"]:
-                return jsonify(room_response_state(existing, user))
+            return jsonify(room_response_state(existing, user))
 
         if action in {"approve", "decline", "auto_accept"}:
             if existing.get("hostId") != user["id"]:

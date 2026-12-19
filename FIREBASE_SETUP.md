@@ -1,6 +1,6 @@
 # Firebase setup
 
-The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and matches. The shared online arena uses `/arena/current`; private rooms are stored independently at `/rooms/{roomCode}` and are updated through authenticated HTTP polling at `/api/room/{roomCode}`. Private rooms do not rely on WebSocket affinity, so they work across stateless Vercel function instances.
+The app uses Firebase Authentication for email/password accounts and Firebase Realtime Database for player profiles and matches. The shared online arena uses `/arena/current`; private rooms are stored independently at `/rooms/{roomCode}`. Private-room clients poll state and patch only their own player node through authenticated HTTP at `/api/room/{roomCode}`, while room-management actions use transactions. Private rooms do not rely on WebSocket affinity, so they work across stateless Vercel function instances.
 
 ## 1. Create and configure a Firebase project
 

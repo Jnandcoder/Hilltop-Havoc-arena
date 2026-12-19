@@ -23,7 +23,12 @@ class FakeDatabaseReference:
 
     def update(self, value):
         current = self.store.setdefault(self.path, {})
-        current.update(copy.deepcopy(value))
+        for key, item in value.items():
+            path = key.split("/")
+            target = current
+            for segment in path[:-1]:
+                target = target.setdefault(segment, {})
+            target[path[-1]] = copy.deepcopy(item)
 
     def transaction(self, update_function):
         current = copy.deepcopy(self.store.get(self.path))
@@ -200,7 +205,7 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest.data)["display"], "standalone")
         self.assertEqual(worker.status_code, 200)
         self.assertEqual(worker.headers["Service-Worker-Allowed"], "/")
-        self.assertIn(b"hilltop-havoc-v7", worker.data)
+        self.assertIn(b"hilltop-havoc-v8", worker.data)
         self.assertIn(b"self.skipWaiting()", worker.data)
         self.assertIn(b"self.clients.claim()", worker.data)
         self.assertEqual(offline.status_code, 200)
@@ -403,6 +408,107 @@ class OnlineArenaTests(unittest.TestCase):
         self.assertTrue(first_dash.json["state"]["players"][0]["dashing"])
         self.assertEqual(second_dash.status_code, 409)
         self.assertIn("recharging", second_dash.json["error"])
+
+    def test_room_player_patch_updates_only_its_player_without_transaction(self):
+        browser = self.create_account(0)
+        player = {
+            "id": "uid-0",
+            "name": "Rival0",
+            "slot": 0,
+            "x": 400,
+            "y": game.FLOOR_Y,
+            "vx": 0,
+            "vy": 0,
+            "facing": 1,
+            "health": 100,
+            "alive": True,
+            "on_ground": True,
+            "rematch": False,
+            "cooldown_until": 0,
+            "dash_ready_at": 0,
+            "invulnerable_until": 0,
+        }
+        other_player = {**player, "id": "uid-1", "name": "Rival1", "slot": 1, "x": 600}
+        self.firebase_data["/rooms/PATCH1"] = {
+            "roomCode": "PATCH1",
+            "status": "playing",
+            "hostId": "uid-0",
+            "players": {"uid-0": player, "uid-1": other_player},
+            "requests": {},
+        }
+        reference = FakeDatabaseReference(self.firebase_data, "/rooms/PATCH1")
+        reference.transaction = Mock(side_effect=AssertionError("Player patches must not transact."))
+
+        with patch.object(game, "room_reference", return_value=reference):
+            response = browser.patch(
+                "/api/room/PATCH1",
+                json={
+                    "x": 412,
+                    "y": 430,
+                    "vx": 2,
+                    "vy": -3,
+                    "hp": 82,
+                    "facing": 1,
+                    "alive": True,
+                    "onGround": False,
+                    "dashReadyIn": 1,
+                    "invulnerableFor": 0.2,
+                    "cooldownIn": 0.4,
+                    "newProjectiles": [{
+                        "id": "uid-0:shot-1",
+                        "owner": "uid-0",
+                        "kind": "rocket",
+                        "x": 437,
+                        "y": 400,
+                        "vx": 13,
+                        "vy": 0,
+                        "life": 1.4,
+                        "age": 0.1,
+                    }],
+                },
+            )
+
+        self.assertEqual(response.status_code, 200)
+        reference.transaction.assert_not_called()
+        stored = self.firebase_data["/rooms/PATCH1"]
+        self.assertEqual(stored["players"]["uid-0"]["x"], 412)
+        self.assertEqual(stored["players"]["uid-0"]["health"], 82)
+        self.assertEqual(stored["players"]["uid-0"]["name"], "Rival0")
+        self.assertEqual(
+            stored["players"]["uid-0"]["newProjectiles"][0]["damage"],
+            game.AMMUNITION["rocket"]["damage"],
+        )
+        self.assertEqual(stored["players"]["uid-1"]["x"], 600)
+        self.assertEqual(response.json["state"]["projectiles"][0]["owner"], "uid-0")
+
+    def test_room_state_poll_does_not_run_transaction(self):
+        browser = self.create_account(0)
+        player = {
+            "id": "uid-0",
+            "name": "Rival0",
+            "slot": 0,
+            "x": 400,
+            "y": game.FLOOR_Y,
+            "facing": 1,
+            "health": 100,
+            "alive": True,
+            "rematch": False,
+        }
+        self.firebase_data["/rooms/POLL1"] = {
+            "roomCode": "POLL1",
+            "status": "playing",
+            "hostId": "uid-0",
+            "players": {"uid-0": player},
+            "requests": {},
+        }
+        reference = FakeDatabaseReference(self.firebase_data, "/rooms/POLL1")
+        reference.transaction = Mock(side_effect=AssertionError("State polls must not transact."))
+
+        with patch.object(game, "room_reference", return_value=reference):
+            response = browser.post("/api/room/POLL1", json={"action": "state"})
+
+        self.assertEqual(response.status_code, 200)
+        reference.transaction.assert_not_called()
 
     def test_dash_invulnerability_blocks_bomb_damage(self):
         player = {
